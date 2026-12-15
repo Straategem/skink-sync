@@ -878,7 +878,7 @@ const DEFAULT_JOB = {
 
 function editJob(job) {
   const j = structuredClone(job ? (({ status, ...rest }) => rest)(job) : DEFAULT_JOB);
-  const intervals = [[0, "Off"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [180, "Every 3 hours"], [360, "Every 6 hours"], [1440, "Once a day"]];
+  const intervals = [[0, "Off"], [1, "Every minute"], [2, "Every 2 minutes"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [180, "Every 3 hours"], [360, "Every 6 hours"], [1440, "Once a day"]];
   if (!intervals.some(([v]) => v === j.schedule.interval_minutes)) intervals.push([j.schedule.interval_minutes, `Every ${j.schedule.interval_minutes} minutes`]);
   const body = `
     <div id="job-err"></div>
@@ -901,11 +901,11 @@ function editJob(job) {
     </div>
     <div class="section">
       <h4>Automation</h4>
-      ${toggle("watch", "Real-time monitoring", "Synchronise within seconds after files change.", j.watch)}
+      ${toggle("watch", "Real-time monitoring", "Folders on this computer sync within seconds of a change.", j.watch)}
       <div class="grid2" style="margin-top:8px">
         <div class="field"><label>Periodic check</label>
           <select class="input" name="interval">${intervals.map(([v, n]) => `<option value="${v}" ${j.schedule.interval_minutes === v ? "selected" : ""}>${n}</option>`).join("")}</select>
-          <span class="hint">Catches anything monitoring can't see (e.g. network shares).</span></div>
+          <span class="hint">How often to look for changes on servers and cloud services, which can't report them instantly. Also catches anything monitoring misses.</span></div>
         <div class="field"><label>Also run daily at</label><input class="input" type="time" name="daily_at" value="${esc(j.schedule.daily_at)}" />
           <span class="hint">Optional — handy for large overnight backups.</span></div>
       </div>

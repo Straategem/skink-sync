@@ -21,6 +21,9 @@ use crate::engine::store::{self, secrets, Connection, Location, Secret, Store};
 use crate::engine::versions::{self, VersionItem};
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
+/// A folder that never goes quiet (cloud-drive clients touch files constantly) still syncs
+/// this long after its first unsynced change.
+const MAX_WAIT: Duration = Duration::from_secs(10);
 const OWN_ECHO: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Serialize, Default, Debug)]
@@ -81,7 +84,8 @@ pub struct Service {
     run_lock: Mutex<()>,
     activity: Mutex<VecDeque<Activity>>,
     watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
-    dirty: Mutex<HashMap<String, Instant>>,
+    /// Jobs with unsynced changes: (first change, latest change).
+    dirty: Mutex<HashMap<String, (Instant, Instant)>>,
     own_writes: Mutex<HashMap<PathBuf, Instant>>,
     changed: AtomicBool,
     rate: AtomicU64,
@@ -534,7 +538,8 @@ impl Service {
                 let relevant = ev.paths.iter().any(|p| !path_is_internal(p) && !ours(p));
                 drop(own);
                 if relevant {
-                    me.dirty.lock().unwrap().insert(id.clone(), Instant::now());
+                    let now = Instant::now();
+                    me.dirty.lock().unwrap().entry(id.clone()).and_modify(|t| t.1 = now).or_insert((now, now));
                 }
             });
             match res {
@@ -750,7 +755,7 @@ fn ticker(me: Weak<Service>) {
             let mut d = svc.dirty.lock().unwrap();
             let ready: Vec<String> = d
                 .iter()
-                .filter(|(id, t)| t.elapsed() >= DEBOUNCE && running.as_deref() != Some(id.as_str()))
+                .filter(|(id, (first, last))| (last.elapsed() >= DEBOUNCE || first.elapsed() >= MAX_WAIT) && running.as_deref() != Some(id.as_str()))
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in &ready {
