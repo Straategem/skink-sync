@@ -30,7 +30,14 @@ checksum verification, versioning and a user-chosen bandwidth limit.
 
 Any folder the operating system can open: local disks, external drives, network shares / NAS
 (SMB, NFS, mapped drives), and the local folders of cloud drives (OneDrive, Dropbox, Google
-Drive, iCloud Drive). Native SFTP / WebDAV / S3 back-ends are not built in yet — see *Roadmap*.
+Drive, iCloud Drive). It also connects directly to SFTP, FTP/FTPS, WebDAV and S3-compatible servers and to Google Drive,
+Dropbox and OneDrive (pick them in Settings → Connections or from the New job form). Secrets live
+only in the system keychain.
+
+**Cloud sign-in setup (developers):** Google Drive, Dropbox and OneDrive need your own app
+registrations, passed at build time: `SKINK_GDRIVE_CLIENT_ID`, `SKINK_GDRIVE_CLIENT_SECRET`,
+`SKINK_DROPBOX_APP_KEY`, `SKINK_ONEDRIVE_CLIENT_ID` (redirect `http://127.0.0.1` loopback). Google's
+full-Drive scope is restricted and needs Google's verification before public release.
 
 ## How it works
 
@@ -117,8 +124,8 @@ a $0 product and receive a key by email. The app blocks syncing until a key is a
 
 ## Roadmap
 
-- Native remote back-ends (SFTP, WebDAV, S3-compatible, FTP) behind a storage trait, so remote
-  delta transfer and server-side checksums can be used.
+- Live change notifications from servers and cloud services (they are checked every 1+ minutes).
+- SFTP host-key pinning; encrypted SFTP private keys on Windows (only unencrypted PEM keys work).
 - Rename/move detection (currently a rename is a delete + copy; versioning keeps the old name).
 - Desktop notifications for conflicts and errors.
 - Code-signing for the Windows and macOS installers.

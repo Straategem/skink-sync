@@ -9,11 +9,14 @@ changes, update this file in the same change.
 Skink Sync is a lightweight desktop app that keeps folders in sync automatically, in the background,
 on **Windows, macOS and Linux**.
 
-- **Jobs** pair two folders (e.g. Documents ↔ a cloud-drive folder, a NAS, an external disk).
+- **Jobs** pair two locations: a folder on this computer, or a folder on a server or cloud service
+  (e.g. Documents ↔ Google Drive, a NAS over SFTP, an S3 bucket, an external disk).
 - Three modes: **Two-way sync** (both sides equal, deletions travel both ways), **Backup** (one way,
   deletions at the source are kept), **Mirror** (one way, exact copy including deletions).
-- Runs quietly from the system tray / menu bar; real-time folder watching plus periodic and daily
-  schedules; catches up on changes made while it was closed.
+- Runs quietly from the system tray / menu bar. **Live sync:** local folders are watched and a change
+  syncs within ~2 s (at most 10 s even in folders that never go quiet, e.g. OneDrive). Servers and
+  cloud services can't report changes, so they are checked on a schedule (every 1 min up to daily).
+  Catches up on changes made while it was closed and when an unplugged drive comes back.
 - **User-chosen bandwidth limit** for background transfers (presets Light / Balanced / Fast /
   Unlimited, or a custom KB/s value), shared by all jobs and applied instantly.
 - **Integrity first:** every copy is checksum-verified (BLAKE3); a "sync quality" check compares
@@ -25,16 +28,23 @@ on **Windows, macOS and Linux**.
 - **Filters:** name patterns, folders, file size, file age.
 - **Safety:** if one side suddenly looks empty (e.g. unplugged drive) the job stops instead of
   deleting everything on the other side.
-- **Small footprint:** ~8–9 MB executable; ~15–30 MB RAM in the background.
+- **Small footprint:** ~11 MB executable; ~15–30 MB RAM in the background.
 - **Free, with a licence:** users sign up (name + confirmed email) for a free licence key via Creem.
   Syncing requires an activated licence. Currently **v1.0 BETA**.
 
-Works with anything the OS shows as a folder: local and external disks, network shares/NAS, and
-the local folders of OneDrive, Dropbox, Google Drive and iCloud Drive. **Not yet built:** native
-SFTP / WebDAV / S3 / FTP connections — do not claim them in marketing until they ship.
+Works with anything the OS shows as a folder (local and external disks, network shares/NAS, the
+local folders of OneDrive, Dropbox, Google Drive and iCloud Drive) **and** with built-in connections:
+**SFTP, FTP, FTPS, WebDAV, S3-compatible storage** (Amazon S3, Backblaze B2, Wasabi, Cloudflare R2,
+MinIO), **Google Drive, Dropbox and OneDrive** (browser sign-in). Connections are added in
+Settings → Connections or straight from the New job form. Passwords, keys and sign-in tokens are
+stored only in the system keychain (Windows Credential Manager / macOS Keychain / Secret Service).
+Before public release the Google/Dropbox/Microsoft sign-ins need Skink Sync's own developer app
+registrations (and Google's restricted-scope verification) — see README.
 
-Marketing claims must match what is built. Measured on Windows: 2 MB/s limit held exactly;
-edits propagate in ~2–3 s; idle CPU near zero. Mac and Linux builds compile in CI but are not
+Marketing claims must match what is built. Measured on Windows: bandwidth limit held within ~2%;
+local edits propagate in ~2–3 s; 5,000 small files in 12 s; 4 GB file edited → only ~2 MB rewritten;
+idle memory ~30 MB, CPU near zero. SFTP/FTP/FTPS tested against local test servers; WebDAV/S3 have
+unit tests. Cloud drives have not been tested against real accounts yet. Mac and Linux builds compile in CI but are not
 yet hand-tested — say "Windows, macOS and Linux" but avoid platform-specific performance claims
 for Mac/Linux.
 
@@ -46,7 +56,8 @@ for Mac/Linux.
 | Desktop shell | Tauri v2 (system WebView: WebView2 / WKWebView / WebKitGTK) with tray-icon |
 | Plugins | tauri-plugin-dialog, -autostart, -single-instance |
 | Sync engine | pure Rust: blake3, walkdir, notify 8, globset, filetime, chrono, serde |
-| HTTP (licence) | ureq 2 (blocking, rustls) |
+| HTTP (licence, WebDAV, S3, cloud APIs) | ureq 2 (blocking, rustls) |
+| Remote protocols | ssh2 (SFTP), suppaftp (FTP/FTPS, rustls), keyring (system keychain) |
 | UI | plain HTML/CSS/JS in `ui/` — no framework, no bundler, no build step |
 | Licensing | Creem (merchant of record, licence keys) behind a Cloudflare Worker proxy |
 | CI | GitHub Actions (`.github/workflows/release.yml`), tauri-action, Win/macOS universal/Ubuntu |
@@ -71,6 +82,9 @@ skink-sync/
       sync.rs               analyse → plan → execute; conflicts; safety checks
       transfer.rs           block-level copy, resume (.skinkpart), verification
       throttle.rs           global token-bucket bandwidth limiter
+      e2e.rs                large end-to-end suite (ignored by default; see TESTING.md)
+      store/                `Store` trait: local, sftp, ftp, webdav, s3, gdrive, dropbox, onedrive,
+                            oauth (browser sign-in), secrets (keychain). Remote paths: remote://<conn>/<path>
       scan.rs filters.rs state.rs versions.rs verify.rs config.rs util.rs
     icons/                  generated by `npm run icons` from assets/icon-source.png
     tauri.conf.json  Cargo.toml  capabilities/
@@ -111,10 +125,15 @@ pill-shaped tabs, and "offset hard shadow" hovers (`3px 3px 0 ink`). Light theme
 | `--yellow` | `#fbb00a` | backup jobs, highlights, "new" pills |
 | `--green` | `#22a565` | success, verified |
 | `--tan` | `#a8937a` | neutral tiles, disabled |
-| utility bar | navy `#1d2741`, licenced green `#1f8f4e` | Report Bug / Support / licence / version pills |
+| menu bar | purple `#5a2dde` | top bar holding tabs, Report Bug / Support / licence / version pills, New job |
+| licenced | green `#1f8f4e` | licence pill |
 
 **Type:** system UI stack — Segoe UI Variable (Windows), SF Pro (macOS), Inter/Ubuntu/Cantarell
 fallbacks. Display headings weight 800, letter-spacing about −0.04 to −0.05em. Body 14px.
+
+**Service icons:** each connection type shows in an identical white rounded tile (same size, border,
+padding): official-style Google Drive, Dropbox and OneDrive marks; simple line icons for SFTP, FTP,
+FTPS, WebDAV and S3 (a bucket, not the AWS logo).
 
 **Mode colours are meaningful:** two-way = purple, backup = yellow, mirror = blue. Keep them
 consistent in marketing illustrations.
@@ -153,6 +172,8 @@ lightness and control over bandwidth.
 - **Placeholders still to fill** (build-time env vars or constants in `src-tauri/src/licence.rs`):
   `SKINK_LICENCE_API` (proxy URL), `SKINK_CHECKOUT_URL` (Creem checkout link for the free product),
   `SKINK_SUPPORT_EMAIL`.
-- **Not built yet / roadmap:** native SFTP, WebDAV, S3, FTP; rename/move detection (a rename is
+- **Not built yet / roadmap:** live change notifications from servers/cloud (they are polled);
+  SFTP host-key pinning; encrypted SFTP private keys on Windows (only unencrypted PEM works);
+  rename/move detection (a rename is
   currently delete + copy); desktop notifications; code signing for Windows/macOS installers.
 - Installers are unsigned for now: Windows SmartScreen and macOS Gatekeeper will warn.

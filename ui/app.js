@@ -495,7 +495,25 @@ function modal(title, body, foot = "", narrow = false) {
   $("#modal-body").scrollTop = 0;
   return $("#modal");
 }
-function closeModal() { $("#modal").hidden = true; $("#modal-body").innerHTML = ""; }
+const modalStack = [];
+/** Keeps the open dialog (inputs, values, handlers) so another can open on top; closeModal returns to it. */
+function pushModal() {
+  const b = $("#modal-body"), f = $("#modal-foot");
+  const take = (el) => { const fr = document.createDocumentFragment(); while (el.firstChild) fr.appendChild(el.firstChild); return fr; };
+  modalStack.push({ title: $("#modal-title").textContent, narrow: $(".modal").classList.contains("narrow"),
+    body: take(b), foot: take(f), bclick: b.onclick, fclick: f.onclick, scroll: b.scrollTop });
+}
+function closeModal() {
+  const b = $("#modal-body"), f = $("#modal-foot");
+  const prev = modalStack.pop();
+  if (!prev) { $("#modal").hidden = true; b.innerHTML = ""; return; }
+  $("#modal-title").textContent = prev.title;
+  $(".modal").classList.toggle("narrow", prev.narrow);
+  b.innerHTML = ""; f.innerHTML = "";
+  b.appendChild(prev.body); f.appendChild(prev.foot);
+  b.onclick = prev.bclick; f.onclick = prev.fclick;
+  b.scrollTop = prev.scroll;
+}
 $("#modal-close").addEventListener("click", closeModal);
 $("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); closeModal(); } });
@@ -595,8 +613,8 @@ function connField(name, label, value, opts = {}) {
     placeholder="${esc(opts.ph || "")}" ${opts.auto === false ? 'autocomplete="off"' : ""} spellcheck="false" />${opts.hint ? `<span class="hint">${opts.hint}</span>` : ""}</div>`;
 }
 
-function editConnection(existing, onSaved) {
-  const c = structuredClone(existing || { id: "", name: "", kind: "", host: "", port: 0, username: "", options: {} });
+function editConnection(existing, onSaved, kind = "") {
+  const c = structuredClone(existing || { id: "", name: "", kind, host: "", port: 0, username: "", options: {} });
   c.options = c.options || {};
   const saved = !!existing;
   const pwPh = saved ? "•••••••• (saved — leave empty to keep)" : "";
@@ -657,6 +675,7 @@ function editConnection(existing, onSaved) {
     out.name = v("name") ? v("name").value.trim() : out.name;
     for (const f of ["host", "username"]) if (v(f)) out[f] = v(f).value.trim();
     if (v("port")) out.port = +v("port").value || 0;
+    if (!out.name && out.kind) out.name = out.kind === "s3" ? (out.options.bucket || "S3") : (out.host ? out.host.replace(/^\w+:\/\//, "").split(/[/:]/)[0] : KINDS[out.kind].label);
     for (const f of ["bucket", "region", "key_file"]) if (v(f)) out.options[f] = v(f).value.trim();
     for (const f of ["path_style", "implicit"]) if (v(f)) out.options[f] = v(f).checked ? "1" : "";
     const pw = v("password") ? v("password").value : "";
@@ -780,20 +799,31 @@ function renderLoc(box) {
   }
 }
 
-async function openBrowser(box, connId, path) {
+/** Step 1 of picking a remote location: an existing connection, or a new one of any type. */
+function openServices(box) {
   const rb = $(".rbrowser", box);
   const list = conns();
   rb.hidden = false;
-  if (!list.length) {
-    rb.innerHTML = `<div class="rb-empty">No connections yet. Add an SFTP/FTP server, WebDAV, S3, Google Drive, Dropbox or OneDrive in <b>Settings → Connections</b>, then come back here.
-      <div class="rb-foot"><button class="btn btn-sm" data-rb="close">Close</button></div></div>`;
-    return;
-  }
+  rb.dataset.conn = ""; rb.dataset.path = "";
+  rb.innerHTML = `
+    ${list.length ? `<div class="rb-title">Your connections</div>
+      <div class="svc-grid">${list.map((c) => `<button class="svc" data-rb-conn="${esc(c.id)}">${kindIcon(c.kind, "md")}<span><b>${esc(c.name)}</b><small>${esc(kindOf(c).label)}</small></span></button>`).join("")}</div>` : ""}
+    <div class="rb-title">${list.length ? "Add another" : "Choose a cloud service or server"}</div>
+    <div class="svc-grid">${Object.entries(KINDS).sort(([, a], [, b]) => (b.oauth ? 1 : 0) - (a.oauth ? 1 : 0)).map(([k, v]) => `<button class="svc" data-rb-new="${k}">${kindIcon(k, "md")}<span><b>${esc(v.label)}</b><small>${esc(v.desc)}</small></span></button>`).join("")}</div>
+    <div class="rb-foot"><span style="flex:1"></span><button class="btn btn-sm" data-rb="close">Cancel</button></div>`;
+}
+
+async function openBrowser(box, connId, path) {
+  const rb = $(".rbrowser", box);
+  const list = conns();
+  if (!connById(connId)) return openServices(box);
+  rb.hidden = false;
   const conn = connById(connId) ? connId : list[0].id;
   path = String(path || "").replace(/^\/+|\/+$/g, "");
   const crumbs = path ? path.split("/") : [];
   rb.innerHTML = `
     <div class="rb-head">
+      <button class="btn btn-sm" data-rb="services" title="Choose another service">${ICON.chev} Services</button>
       <select class="input rb-conn">${list.map((c) => `<option value="${esc(c.id)}" ${c.id === conn ? "selected" : ""}>${esc(c.name)} (${esc(kindOf(c).label)})</option>`).join("")}</select>
     </div>
     <div class="rb-crumbs"><button class="crumb" data-rb-path="">Top</button>${crumbs.map((p, i) => `${ICON.chev}<button class="crumb" data-rb-path="${esc(crumbs.slice(0, i + 1).join("/"))}">${esc(p)}</button>`).join("")}</div>
@@ -833,14 +863,27 @@ function wireLocations(B, onPicked) {
     }
     if (a === "browse") {
       const l = parseLoc(input.value);
-      return openBrowser(box, l.remote ? l.conn : "", l.remote ? l.path : "");
+      return l.remote ? openBrowser(box, l.conn, l.path) : openServices(box);
     }
     if (a === "clear") { input.value = ""; renderLoc(box); return; }
     const rb = $(".rbrowser", box);
+    const pickConn = e.target.closest("[data-rb-conn]");
+    if (pickConn) return openBrowser(box, pickConn.dataset.rbConn, "");
+    const add = e.target.closest("[data-rb-new]");
+    if (add) {
+      pushModal();
+      return editConnection(null, (out) => {
+        // The new connection reaches the UI with the next snapshot; wait for it, then open its folders.
+        const t0 = Date.now();
+        const go = () => (connById(out.id) || Date.now() - t0 > 3000) ? openBrowser(box, out.id, "") : setTimeout(go, 100);
+        go();
+      }, add.dataset.rbNew);
+    }
     const go = e.target.closest("[data-rb-path]");
     if (go) return openBrowser(box, rb.dataset.conn, go.dataset.rbPath);
     const r = e.target.closest("[data-rb]")?.dataset.rb;
     if (r === "close") { rb.hidden = true; rb.innerHTML = ""; }
+    if (r === "services") return openServices(box);
     if (r === "use") {
       input.value = remoteLoc(rb.dataset.conn, rb.dataset.path);
       rb.hidden = true; rb.innerHTML = "";
