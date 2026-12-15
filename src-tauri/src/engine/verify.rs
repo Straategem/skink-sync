@@ -10,7 +10,8 @@ use super::filters::Compiled;
 use super::scan::scan;
 use super::sync::validate_roots;
 use super::throttle::Throttle;
-use super::util::{abs, hash_file, now_ms, CANCELLED};
+use super::store::{self, Store};
+use super::util::{now_ms, CANCELLED};
 
 const CAP: usize = 500;
 
@@ -37,11 +38,11 @@ fn push(v: &mut Vec<String>, s: String) {
     }
 }
 
-pub fn verify(job: &Job, throttle: &Throttle, cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> Result<VerifyReport, String> {
-    let (left, right) = validate_roots(job)?;
+pub fn verify(job: &Job, left: &dyn Store, right: &dyn Store, throttle: &Throttle, cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> Result<VerifyReport, String> {
+    validate_roots(job)?;
     let f = Compiled::new(&job.filters)?;
-    let ls = scan(&left, &f, cancel, |_| {})?;
-    let rs = scan(&right, &f, cancel, |_| {})?;
+    let ls = scan(left, &f, cancel, |_| {})?;
+    let rs = scan(right, &f, cancel, |_| {})?;
     let mut rep = VerifyReport::default();
     let mut bad: u64 = 0;
 
@@ -66,8 +67,8 @@ pub fn verify(job: &Job, throttle: &Throttle, cancel: &AtomicBool, progress: &dy
                     push(&mut rep.mismatched, p.clone());
                     continue;
                 }
-                let ha = hash_file(&abs(&left, p), cancel, None);
-                let hb = hash_file(&abs(&right, p), cancel, Some(throttle));
+                let ha = store::hash(left, p, cancel, left.local_root().is_none().then_some(throttle));
+                let hb = store::hash(right, p, cancel, Some(throttle));
                 match (ha, hb) {
                     (Ok(x), Ok(y)) if x == y => {
                         rep.matched += 1;

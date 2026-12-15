@@ -1,8 +1,7 @@
 //! The three stages of a job run: Analyse, Determine what needs to happen, Synchronise.
 
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -12,10 +11,11 @@ use serde::{Deserialize, Serialize};
 use super::config::{ConflictPolicy, Job, SyncMode};
 use super::filters::Compiled;
 use super::scan::{scan, Entry, Scan};
+use super::store::{self, Location, Store};
 use super::state::{BaseState, ConflictInfo, Record};
 use super::throttle::Throttle;
 use super::transfer::{self, will_delta};
-use super::util::{abs, hash_file, make_writable, mtime_of, now_ms, CANCELLED};
+use super::util::{abs, now_ms, CANCELLED};
 use super::versions;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
@@ -109,8 +109,8 @@ use Change::*;
 
 struct Planner<'a> {
     job: &'a Job,
-    left: &'a Path,
-    right: &'a Path,
+    left: &'a dyn Store,
+    right: &'a dyn Store,
     ls: &'a Scan,
     rs: &'a Scan,
     base: &'a BaseState,
@@ -119,7 +119,7 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    fn root(&self, s: Side) -> &Path {
+    fn store(&self, s: Side) -> &dyn Store {
         match s {
             Side::Left => self.left,
             Side::Right => self.right,
@@ -135,7 +135,7 @@ impl Planner<'_> {
         if let Some(h) = self.hashes.get(&(s, p.to_string())) {
             return Ok(h.clone());
         }
-        let h = hash_file(&abs(self.root(s), p), self.cancel, None)?;
+        let h = store::hash(self.store(s), p, self.cancel, None)?;
         self.hashes.insert((s, p.to_string()), h.clone());
         Ok(h)
     }
@@ -267,8 +267,8 @@ impl Planner<'_> {
 
 struct Exec<'a> {
     job: &'a Job,
-    left: PathBuf,
-    right: PathBuf,
+    left: &'a dyn Store,
+    right: &'a dyn Store,
     ctx: &'a Ctx<'a>,
     state: Mutex<BaseState>,
     report: Mutex<RunReport>,
@@ -279,10 +279,10 @@ struct Exec<'a> {
 }
 
 impl Exec<'_> {
-    fn root(&self, s: Side) -> &Path {
+    fn store(&self, s: Side) -> &dyn Store {
         match s {
-            Side::Left => &self.left,
-            Side::Right => &self.right,
+            Side::Left => self.left,
+            Side::Right => self.right,
         }
     }
 
@@ -297,23 +297,27 @@ impl Exec<'_> {
         });
     }
 
-    fn wrote(&self, p: &Path) {
-        (self.ctx.wrote)(p);
+    /// Tell the watcher about a path we are about to write (local sides only).
+    fn wrote(&self, side: Side, rel: &str) {
+        if let Some(root) = self.store(side).local_root() {
+            let p = abs(root, rel);
+            (self.ctx.wrote)(&p);
+            (self.ctx.wrote)(&transfer::part_path(&p));
+        }
     }
 
     /// Copy `path` from one side to the other, updating the record.
     fn copy(&self, from: Side, path: &str, to_path: Option<&str>) -> Result<(), String> {
         let to = from.other();
         let dst_rel = to_path.unwrap_or(path);
-        let src = abs(self.root(from), path);
-        let dst = abs(self.root(to), dst_rel);
-        let size = fs::metadata(&src).map(|m| m.len()).map_err(|e| format!("cannot read source: {e}"))?;
-        if self.job.versioning.enabled && dst.is_file() {
-            let in_place = will_delta(&dst, size, self.job.delta);
-            versions::preserve(self.root(to), dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
+        let (src_s, dst_s) = (self.store(from), self.store(to));
+        let size = src_s.stat(path).map_err(|e| format!("cannot read source: {e}"))?.ok_or("the source file disappeared")?.size;
+        let locals = src_s.local_root().zip(dst_s.local_root());
+        if self.job.versioning.enabled && dst_s.stat(dst_rel)?.is_some() {
+            let in_place = locals.map_or(false, |(_, d)| will_delta(&abs(d, dst_rel), size, self.job.delta));
+            versions::preserve(dst_s, dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
         }
-        self.wrote(&dst);
-        self.wrote(&transfer::part_path(&dst));
+        self.wrote(to, dst_rel);
         let progress = |n: u64| {
             self.bytes_done.fetch_add(n, Ordering::Relaxed);
             self.emit("Synchronising", path);
@@ -325,9 +329,12 @@ impl Exec<'_> {
             cancel: self.ctx.cancel,
             progress: &progress,
         };
-        let out = transfer::copy_verified(&src, &dst, &opts);
+        let out = match locals {
+            Some((s, d)) => transfer::copy_verified(&abs(s, path), &abs(d, dst_rel), &opts),
+            None => transfer::copy_stores_verified(src_s, path, dst_s, dst_rel, &opts),
+        };
         // Mark again once writing is done: the watcher reports our writes slightly later.
-        self.wrote(&dst);
+        self.wrote(to, dst_rel);
         let out = out?;
         let (lm, rm) = if from == Side::Left { (out.src_mtime, out.dst_mtime) } else { (out.dst_mtime, out.src_mtime) };
         self.state
@@ -346,27 +353,24 @@ impl Exec<'_> {
     }
 
     fn delete(&self, side: Side, path: &str) -> Result<(), String> {
-        let root = self.root(side);
-        let p = abs(root, path);
-        if p.is_file() {
-            self.wrote(&p);
+        let st = self.store(side);
+        if st.stat(path)?.is_some() {
+            self.wrote(side, path);
             if self.job.versioning.enabled {
-                versions::preserve(root, path, false).map_err(|e| e.to_string())?;
+                versions::preserve(st, path, false)?;
             } else {
-                make_writable(&p);
-                fs::remove_file(&p).map_err(|e| e.to_string())?;
+                st.delete(path)?;
             }
             // Remove folders left empty, unless the folder still exists on the other side.
-            let other = self.root(side.other());
+            let other = self.store(side.other());
             let mut rel = path;
             while let Some(i) = rel.rfind('/') {
                 rel = &rel[..i];
-                let dir = abs(root, rel);
-                if abs(other, rel).exists() || fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+                if other.dir_exists(rel) {
                     break;
                 }
-                self.wrote(&dir);
-                if fs::remove_dir(&dir).is_err() {
+                self.wrote(side, rel);
+                if !st.remove_empty_dir(rel).unwrap_or(false) {
                     break;
                 }
             }
@@ -377,8 +381,9 @@ impl Exec<'_> {
     }
 
     fn keep_both(&self, path: &str) -> Result<(), String> {
-        let lm = fs::metadata(abs(&self.left, path)).map(|m| mtime_of(&m)).map_err(|e| e.to_string())?;
-        let rm = fs::metadata(abs(&self.right, path)).map(|m| mtime_of(&m)).map_err(|e| e.to_string())?;
+        let gone = || "the file disappeared".to_string();
+        let lm = self.left.stat(path)?.ok_or_else(gone)?.mtime;
+        let rm = self.right.stat(path)?.ok_or_else(gone)?.mtime;
         let (winner, loser) = if lm >= rm { (Side::Left, Side::Right) } else { (Side::Right, Side::Left) };
         let (dir, name) = match path.rfind('/') {
             Some(i) => (&path[..=i], &path[i + 1..]),
@@ -391,16 +396,13 @@ impl Exec<'_> {
         let stamp = Local::now().format("%Y-%m-%d %H%M");
         let mut cname = format!("{dir}{stem} (conflict {} {stamp}){ext}", loser.name());
         let mut n = 2;
-        while abs(&self.left, &cname).exists() || abs(&self.right, &cname).exists() {
+        while self.left.stat(&cname)?.is_some() || self.right.stat(&cname)?.is_some() {
             cname = format!("{dir}{stem} (conflict {} {stamp} {n}){ext}", loser.name());
             n += 1;
         }
-        let from = abs(self.root(loser), path);
-        let to = abs(self.root(loser), &cname);
-        self.wrote(&from);
-        self.wrote(&to);
-        make_writable(&from);
-        fs::rename(&from, &to).map_err(|e| format!("cannot rename conflicting file: {e}"))?;
+        self.wrote(loser, path);
+        self.wrote(loser, &cname);
+        self.store(loser).rename(path, &cname).map_err(|e| format!("cannot rename conflicting file: {e}"))?;
         // Winner goes to the loser's side under the original name, the conflict copy goes across.
         self.copy(winner, path, None)?;
         self.copy(loser, &cname, None)?;
@@ -463,23 +465,31 @@ fn op_path(op: &Op) -> &str {
     }
 }
 
-pub fn validate_roots(job: &Job) -> Result<(PathBuf, PathBuf), String> {
+/// Checks that need no network: both sides set, and two local folders not inside each other.
+pub fn validate_roots(job: &Job) -> Result<(), String> {
     if job.left.trim().is_empty() || job.right.trim().is_empty() {
         return Err("Both locations must be set".into());
     }
-    let l = PathBuf::from(job.left.trim());
-    let r = PathBuf::from(job.right.trim());
-    let (cl, cr) = (fs::canonicalize(&l).unwrap_or(l.clone()), fs::canonicalize(&r).unwrap_or(r.clone()));
-    if cl == cr || cl.starts_with(&cr) || cr.starts_with(&cl) {
+    let same = match (Location::parse(&job.left), Location::parse(&job.right)) {
+        (Location::Local(l), Location::Local(r)) => {
+            let (cl, cr) = (std::fs::canonicalize(&l).unwrap_or(l.clone()), std::fs::canonicalize(&r).unwrap_or(r.clone()));
+            cl == cr || cl.starts_with(&cr) || cr.starts_with(&cl)
+        }
+        (Location::Remote { conn: a, path: p }, Location::Remote { conn: b, path: q }) => {
+            a == b && (p == q || p.is_empty() || q.is_empty() || p.starts_with(&format!("{q}/")) || q.starts_with(&format!("{p}/")))
+        }
+        _ => false,
+    };
+    if same {
         return Err("The two locations must not be the same folder or inside each other".into());
     }
-    Ok((l, r))
+    Ok(())
 }
 
 /// Run one job end to end.
-pub fn run(job: &Job, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String> {
+pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String> {
     let started = now_ms();
-    let (left, right) = validate_roots(job)?;
+    validate_roots(job)?;
     let filters = Compiled::new(&job.filters)?;
 
     let mut base = BaseState::load(state_path);
@@ -492,8 +502,8 @@ pub fn run(job: &Job, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String>
     let progress = |phase: &str, n: usize| {
         (ctx.progress)(&Progress { phase: phase.into(), done: n as u64, ..Default::default() });
     };
-    let ls = scan(&left, &filters, ctx.cancel, |n| progress("Analysing", n))?;
-    let rs = scan(&right, &filters, ctx.cancel, |n| progress("Analysing", ls.files.len() + n))?;
+    let ls = scan(left, &filters, ctx.cancel, |n| progress("Analysing", n))?;
+    let rs = scan(right, &filters, ctx.cancel, |n| progress("Analysing", ls.files.len() + n))?;
 
     // Safety net: an unplugged drive or emptied mount must never wipe the other side.
     if !base.records.is_empty() {
@@ -511,7 +521,7 @@ pub fn run(job: &Job, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String>
 
     // Stage 2: determine what needs to happen.
     progress("Comparing", ls.files.len() + rs.files.len());
-    let mut planner = Planner { job, left: &left, right: &right, ls: &ls, rs: &rs, base: &base, cancel: ctx.cancel, hashes: HashMap::new() };
+    let mut planner = Planner { job, left, right, ls: &ls, rs: &rs, base: &base, cancel: ctx.cancel, hashes: HashMap::new() };
     let ops = planner.plan()?;
     let files = ls.files.len().max(rs.files.len()) as u64;
 
@@ -544,8 +554,8 @@ pub fn run(job: &Job, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String>
     exec.run_all(&rest);
 
     if job.versioning.enabled {
-        versions::prune(&exec.left, job.versioning.keep, job.versioning.max_age_days);
-        versions::prune(&exec.right, job.versioning.keep, job.versioning.max_age_days);
+        versions::prune(left, job.versioning.keep, job.versioning.max_age_days);
+        versions::prune(right, job.versioning.keep, job.versioning.max_age_days);
     }
 
     let mut state = exec.state.into_inner().unwrap();
@@ -559,8 +569,8 @@ pub fn run(job: &Job, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String>
 }
 
 /// Apply the user's choice for a conflict left for them ("left", "right" or "both").
-pub fn resolve_conflict(job: &Job, state_path: &Path, path: &str, choice: &str, ctx: &Ctx) -> Result<(), String> {
-    let (left, right) = validate_roots(job)?;
+pub fn resolve_conflict(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, path: &str, choice: &str, ctx: &Ctx) -> Result<(), String> {
+    validate_roots(job)?;
     let mut base = BaseState::load(state_path);
     let exec = Exec {
         job,
@@ -591,6 +601,9 @@ pub fn resolve_conflict(job: &Job, state_path: &Path, path: &str, choice: &str, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::store::local::Local;
+    use std::fs;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     struct T {
@@ -620,7 +633,7 @@ mod tests {
         let th = Throttle::new(0);
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 2, progress: &|_| {}, wrote: &|_| {} };
-        run(&t.job, &t.st, &ctx).unwrap()
+        run(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx).unwrap()
     }
 
     fn put(root: &Path, rel: &str, s: &str) {
@@ -656,7 +669,7 @@ mod tests {
         assert_eq!(read(&t.l, "a.txt").as_deref(), Some("A2"));
         assert!(read(&t.r, "sub/b.txt").is_none());
         // Deleted file kept as a version; the (now empty) folder mirrors the left side.
-        assert!(!versions::list(&t.r, "right").is_empty());
+        assert!(!versions::list(&Local::new(&t.r), "right").is_empty());
         assert!(t.r.join("sub").is_dir());
 
         // Removing the folder on the left removes the empty folder on the right too.
@@ -699,7 +712,7 @@ mod tests {
         let th = Throttle::new(0);
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 1, progress: &|_| {}, wrote: &|_| {} };
-        resolve_conflict(&t.job, &t.st, "x.txt", "right", &ctx).unwrap();
+        resolve_conflict(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, "x.txt", "right", &ctx).unwrap();
         assert_eq!(read(&t.l, "x.txt").as_deref(), Some("two"));
         let r = go(&t);
         assert_eq!((r.copied, r.pending_conflicts), (0, 0));
@@ -739,7 +752,7 @@ mod tests {
         let th = Throttle::new(0);
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 1, progress: &|_| {}, wrote: &|_| {} };
-        assert!(run(&t.job, &t.st, &ctx).is_err());
+        assert!(run(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx).is_err());
         assert!(read(&t.r, "a.txt").is_some());
     }
 

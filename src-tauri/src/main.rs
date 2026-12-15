@@ -138,6 +138,37 @@ async fn resolve_conflict(s: State<'_, AppState>, id: String, path: String, choi
     blocking(move || svc.resolve(&id, &path, &choice)).await
 }
 
+// ---------- remote connections ----------
+
+#[tauri::command]
+async fn save_connection(s: State<'_, AppState>, connection: engine::store::Connection, secret: Option<engine::store::Secret>) -> R<engine::store::Connection> {
+    let svc = s.0.clone();
+    blocking(move || svc.save_connection(connection, secret)).await
+}
+
+#[tauri::command]
+fn delete_connection(s: State<AppState>, id: String) -> R<()> {
+    s.0.delete_connection(&id)
+}
+
+#[tauri::command]
+async fn test_connection(s: State<'_, AppState>, connection: engine::store::Connection, secret: Option<engine::store::Secret>) -> R<Vec<String>> {
+    let svc = s.0.clone();
+    blocking(move || svc.test_connection(&connection, secret)).await
+}
+
+#[tauri::command]
+async fn browse_remote(s: State<'_, AppState>, conn: String, path: String) -> R<Vec<String>> {
+    let svc = s.0.clone();
+    blocking(move || svc.browse(&conn, &path)).await
+}
+
+#[tauri::command]
+async fn create_remote_dir(s: State<'_, AppState>, conn: String, path: String) -> R<()> {
+    let svc = s.0.clone();
+    blocking(move || svc.create_remote_dir(&conn, &path)).await
+}
+
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> R<Option<String>> {
     blocking(move || {
@@ -256,6 +287,11 @@ fn main() {
             list_conflicts,
             resolve_conflict,
             pick_folder,
+            save_connection,
+            delete_connection,
+            test_connection,
+            browse_remote,
+            create_remote_dir,
             open_folder,
             licence_activate,
             licence_check,

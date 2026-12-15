@@ -3,6 +3,7 @@
 pub mod config;
 pub mod filters;
 pub mod scan;
+pub mod store;
 pub mod state;
 pub mod sync;
 pub mod throttle;

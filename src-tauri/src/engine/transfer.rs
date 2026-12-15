@@ -11,6 +11,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::store::{self, Store, Tap};
 use super::throttle::Throttle;
 use super::util::{hash_file, make_writable, mtime_of, read_full, CANCELLED};
 
@@ -145,6 +146,43 @@ pub fn copy_verified(src: &Path, dst: &Path, o: &Opts) -> Result<Outcome, String
             let retry = Opts { delta: false, ..*o };
             copy_file(src, dst, &retry)
         }
+        r => r,
+    }
+}
+
+/// Copy between any two stores (at least one remote): streamed, throttled and hashed on the way,
+/// then optionally verified by reading the destination back. No delta or resume: remote services
+/// replace whole files.
+pub fn copy_stores(src: &dyn Store, sp: &str, dst: &dyn Store, dp: &str, o: &Opts) -> Result<Outcome, String> {
+    let m0 = src.stat(sp)?.ok_or("the source file disappeared")?;
+    let reader = src.open_read(sp)?;
+    let mut tap = Tap { inner: reader, hasher: blake3::Hasher::new(), count: 0, throttle: o.throttle, cancel: o.cancel, progress: o.progress };
+    let res = dst.write(dp, &mut tap, m0.size, m0.mtime);
+    if o.cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    let dm = res?;
+    if tap.count != m0.size {
+        return Err("source changed during transfer; it will be retried".into());
+    }
+    let hash = tap.hasher.finalize().to_hex().to_string();
+    drop(tap);
+    if src.stat(sp)? != Some(m0) {
+        return Err("source changed during transfer; it will be retried".into());
+    }
+    if o.verify {
+        let check = store::hash(dst, dp, o.cancel, Some(o.throttle))?;
+        if check != hash {
+            return Err(format!("{VERIFY_FAILED}: checksum of the copy does not match the source"));
+        }
+    }
+    Ok(Outcome { hash, size: m0.size, written: m0.size, src_mtime: m0.mtime, dst_mtime: dm.mtime, verified: o.verify })
+}
+
+/// `copy_stores` with one retry if verification fails.
+pub fn copy_stores_verified(src: &dyn Store, sp: &str, dst: &dyn Store, dp: &str, o: &Opts) -> Result<Outcome, String> {
+    match copy_stores(src, sp, dst, dp, o) {
+        Err(e) if e.starts_with(VERIFY_FAILED) => copy_stores(src, sp, dst, dp, o),
         r => r,
     }
 }

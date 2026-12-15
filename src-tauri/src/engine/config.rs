@@ -152,4 +152,6 @@ impl Default for Settings {
 pub struct Config {
     pub settings: Settings,
     pub jobs: Vec<Job>,
+    /// Saved remote services (SFTP, S3, cloud drives…). Secrets live in the system keychain.
+    pub connections: Vec<super::store::Connection>,
 }

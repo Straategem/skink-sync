@@ -17,6 +17,7 @@ use crate::engine::sync::{self, Ctx, Progress, RunReport, Side};
 use crate::engine::throttle::Throttle;
 use crate::engine::util::{fmt_bytes, now_ms, path_is_internal, CANCELLED};
 use crate::engine::verify::{self, VerifyReport};
+use crate::engine::store::{self, secrets, Connection, Location, Secret, Store};
 use crate::engine::versions::{self, VersionItem};
 
 const DEBOUNCE: Duration = Duration::from_secs(2);
@@ -61,6 +62,8 @@ pub struct Snapshot {
     pub activity: Vec<Activity>,
     pub version: String,
     pub licence: crate::licence::LicenceView,
+    /// Saved remote services (no secrets).
+    pub connections: Vec<Connection>,
 }
 
 type Emitter = Box<dyn Fn(Snapshot) + Send + Sync>;
@@ -279,8 +282,17 @@ impl Service {
         job.right = job.right.trim().to_string();
         sync::validate_roots(&job)?;
         for (label, p) in [("Left", &job.left), ("Right", &job.right)] {
-            if !Path::new(p).is_dir() {
-                return Err(format!("{label} folder \"{p}\" does not exist or is not reachable"));
+            match Location::parse(p) {
+                Location::Local(path) => {
+                    if !path.is_dir() {
+                        return Err(format!("{label} folder \"{p}\" does not exist or is not reachable"));
+                    }
+                }
+                Location::Remote { conn, .. } => {
+                    if !self.config.lock().unwrap().connections.iter().any(|c| c.id == conn) {
+                        return Err(format!("{label} location uses a connection that no longer exists"));
+                    }
+                }
             }
         }
         crate::engine::filters::Compiled::new(&job.filters)?;
@@ -341,7 +353,7 @@ impl Service {
             self.touch();
         };
         set("Verifying", 0, 0);
-        let res = verify::verify(&job, &self.throttle, &cancel, &|d, t| set("Verifying", d, t));
+        let res = self.stores(&job).and_then(|(l, r)| verify::verify(&job, &*l, &*r, &self.throttle, &cancel, &|d, t| set("Verifying", d, t)));
         if let Some(s) = self.status.lock().unwrap().get_mut(id) {
             s.progress = None;
         }
@@ -358,8 +370,9 @@ impl Service {
 
     pub fn versions(&self, id: &str) -> Result<Vec<VersionItem>, String> {
         let job = self.job(id)?;
-        let mut v = versions::list(Path::new(&job.left), "left");
-        v.extend(versions::list(Path::new(&job.right), "right"));
+        let (l, r) = self.stores(&job)?;
+        let mut v = versions::list(&*l, "left");
+        v.extend(versions::list(&*r, "right"));
         v.sort_by(|a, b| b.stamp.cmp(&a.stamp));
         v.truncate(2000);
         Ok(v)
@@ -367,12 +380,13 @@ impl Service {
 
     pub fn restore(&self, id: &str, side: &str, version: &str) -> Result<(), String> {
         let job = self.job(id)?;
-        let root = match Side::parse(side)? {
-            Side::Left => &job.left,
-            Side::Right => &job.right,
+        let (l, r) = self.stores(&job)?;
+        let st = match Side::parse(side)? {
+            Side::Left => l,
+            Side::Right => r,
         };
         let _g = self.run_lock.lock().unwrap();
-        let orig = versions::restore(Path::new(root), version)?;
+        let orig = versions::restore(&*st, version)?;
         drop(_g);
         self.log(&job.name, "ok", format!("Restored {orig}"));
         self.enqueue(id);
@@ -389,12 +403,104 @@ impl Service {
         let cancel = AtomicBool::new(false);
         let wrote = |p: &Path| self.mark_own(p);
         let ctx = Ctx { throttle: &self.throttle, cancel: &cancel, parallel: 1, progress: &|_| {}, wrote: &wrote };
-        sync::resolve_conflict(&job, &self.state_path(id), path, choice, &ctx)?;
+        let (l, r) = self.stores(&job)?;
+        sync::resolve_conflict(&job, &*l, &*r, &self.state_path(id), path, choice, &ctx)?;
         if let Some(s) = self.status.lock().unwrap().get_mut(id) {
             s.conflicts = s.conflicts.saturating_sub(1);
         }
         self.log(&job.name, "ok", format!("Conflict resolved: {path}"));
         Ok(())
+    }
+
+    // ---------- connections ----------
+
+    fn stores(&self, job: &Job) -> Result<(Box<dyn Store>, Box<dyn Store>), String> {
+        let conns = self.config.lock().unwrap().connections.clone();
+        Ok((store::open(&job.left, &conns)?, store::open(&job.right, &conns)?))
+    }
+
+    fn connection(&self, id: &str) -> Result<Connection, String> {
+        self.config.lock().unwrap().connections.iter().find(|c| c.id == id).cloned().ok_or_else(|| "Connection not found".into())
+    }
+
+    /// Create or update a connection. `secret` replaces the saved one when given; an empty field
+    /// keeps the saved value (so the UI never has to show stored passwords).
+    pub fn save_connection(&self, mut c: Connection, secret: Option<Secret>) -> Result<Connection, String> {
+        c.name = c.name.trim().to_string();
+        c.host = c.host.trim().to_string();
+        if c.name.is_empty() {
+            c.name = format!("{} {}", c.kind_label(), c.host).trim().to_string();
+        }
+        if c.id.is_empty() {
+            c.id = new_id();
+        }
+        if let Some(new) = secret {
+            let mut cur = secrets::load(&c.id);
+            if !new.password.is_empty() { cur.password = new.password; }
+            if !new.secret_key.is_empty() { cur.secret_key = new.secret_key; }
+            if !new.refresh_token.is_empty() { cur.refresh_token = new.refresh_token; }
+            secrets::save(&c.id, &cur)?;
+        }
+        let mut cfg = self.config.lock().unwrap();
+        match cfg.connections.iter_mut().find(|x| x.id == c.id) {
+            Some(x) => *x = c.clone(),
+            None => cfg.connections.push(c.clone()),
+        }
+        self.save_config(&cfg)?;
+        drop(cfg);
+        self.touch();
+        Ok(c)
+    }
+
+    pub fn delete_connection(&self, id: &str) -> Result<(), String> {
+        let mut cfg = self.config.lock().unwrap();
+        let users: Vec<String> = cfg
+            .jobs
+            .iter()
+            .filter(|j| [&j.left, &j.right].iter().any(|p| matches!(Location::parse(p), Location::Remote { conn, .. } if conn == id)))
+            .map(|j| j.name.clone())
+            .collect();
+        if !users.is_empty() {
+            return Err(format!("This connection is used by: {}. Change or remove those jobs first.", users.join(", ")));
+        }
+        cfg.connections.retain(|c| c.id != id);
+        self.save_config(&cfg)?;
+        drop(cfg);
+        secrets::remove(id);
+        self.touch();
+        Ok(())
+    }
+
+    /// Try a (possibly unsaved) connection: log in and list its top level.
+    pub fn test_connection(&self, c: &Connection, secret: Option<Secret>) -> Result<Vec<String>, String> {
+        let draft_id = format!("test-{}", new_id());
+        let mut c = c.clone();
+        if let Some(sec) = secret {
+            // Merge with the saved secret so an unchanged (empty) password field still works.
+            let mut cur = if c.id.is_empty() { Secret::default() } else { secrets::load(&c.id) };
+            if !sec.password.is_empty() { cur.password = sec.password; }
+            if !sec.secret_key.is_empty() { cur.secret_key = sec.secret_key; }
+            if !sec.refresh_token.is_empty() { cur.refresh_token = sec.refresh_token; }
+            secrets::save(&draft_id, &cur)?;
+            c.id = draft_id.clone();
+        }
+        let res = store::open_remote(&c, "").and_then(|s| {
+            s.check_root()?;
+            s.list_dirs("")
+        });
+        secrets::remove(&draft_id);
+        res
+    }
+
+    /// Sub-folders of `path` on a saved connection, for the folder browser.
+    pub fn browse(&self, conn: &str, path: &str) -> Result<Vec<String>, String> {
+        let c = self.connection(conn)?;
+        store::open_remote(&c, path)?.list_dirs("")
+    }
+
+    pub fn create_remote_dir(&self, conn: &str, path: &str) -> Result<(), String> {
+        let c = self.connection(conn)?;
+        store::open_remote(&c, "")?.create_dir(path.trim_matches('/'))
     }
 
     // ---------- watching ----------
@@ -434,8 +540,9 @@ impl Service {
             match res {
                 Ok(mut w) => {
                     let mut ok = true;
-                    for p in [&job.left, &job.right] {
-                        if let Err(e) = w.watch(Path::new(p), RecursiveMode::Recursive) {
+                    let locals = [&job.left, &job.right].into_iter().filter(|p| matches!(Location::parse(p), Location::Local(_)));
+                    for p in locals {
+                        if let Err(e) = w.watch(Path::new(p.as_str()), RecursiveMode::Recursive) {
                             ok = false;
                             self.log(&job.name, "warn", format!("Real-time monitoring unavailable for {p}: {e}. Periodic checks still run."));
                         }
@@ -474,6 +581,7 @@ impl Service {
             activity: self.activity.lock().unwrap().iter().take(150).cloned().collect(),
             version: env!("CARGO_PKG_VERSION").into(),
             licence: self.licence.lock().unwrap().clone(),
+            connections: c.connections,
         }
     }
 
@@ -510,7 +618,7 @@ impl Service {
         };
         let wrote = |p: &Path| self.mark_own(p);
         let ctx = Ctx { throttle: &self.throttle, cancel: &self.cancel, parallel, progress: &progress, wrote: &wrote };
-        let res = sync::run(&job, &self.state_path(id), &ctx);
+        let res = self.stores(&job).and_then(|(l, r)| sync::run(&job, &*l, &*r, &self.state_path(id), &ctx));
 
         let paused = self.settings().paused;
         {
