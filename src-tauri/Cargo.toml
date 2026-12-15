@@ -30,6 +30,17 @@ sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.2"
 percent-encoding = "2"
+# FTP/FTPS: TLS via rustls + ring (already used by ureq), never aws-lc.
+suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+
+# SFTP: libssh2 uses Windows' own crypto (WinCNG); elsewhere a vendored OpenSSL so CI needs none.
+[target.'cfg(windows)'.dependencies]
+ssh2 = "0.9"
+
+[target.'cfg(not(windows))'.dependencies]
+ssh2 = { version = "0.9", features = ["vendored-openssl"] }
 
 [dev-dependencies]
 tempfile = "3"
