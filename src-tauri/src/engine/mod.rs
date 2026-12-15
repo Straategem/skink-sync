@@ -11,3 +11,4 @@ pub mod transfer;
 pub mod util;
 pub mod verify;
 pub mod versions;
+mod e2e;

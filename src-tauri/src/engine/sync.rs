@@ -313,9 +313,10 @@ impl Exec<'_> {
         let (src_s, dst_s) = (self.store(from), self.store(to));
         let size = src_s.stat(path).map_err(|e| format!("cannot read source: {e}"))?.ok_or("the source file disappeared")?.size;
         let locals = src_s.local_root().zip(dst_s.local_root());
+        let mut moved = None;
         if self.job.versioning.enabled && dst_s.stat(dst_rel)?.is_some() {
             let in_place = locals.map_or(false, |(_, d)| will_delta(&abs(d, dst_rel), size, self.job.delta));
-            versions::preserve(dst_s, dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
+            moved = versions::preserve(dst_s, dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
         }
         self.wrote(to, dst_rel);
         let progress = |n: u64| {
@@ -335,7 +336,17 @@ impl Exec<'_> {
         };
         // Mark again once writing is done: the watcher reports our writes slightly later.
         self.wrote(to, dst_rel);
-        let out = out?;
+        let out = match out {
+            Ok(o) => o,
+            Err(e) => {
+                // The old copy was moved into the version history; the new one never arrived
+                // (source locked, connection lost, cancelled…). Put the old one back.
+                if let Some(v) = &moved {
+                    versions::undo_preserve(dst_s, dst_rel, v);
+                }
+                return Err(e);
+            }
+        };
         let (lm, rm) = if from == Side::Left { (out.src_mtime, out.dst_mtime) } else { (out.dst_mtime, out.src_mtime) };
         self.state
             .lock()

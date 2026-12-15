@@ -1,0 +1,47 @@
+name: E2E tests
+
+# Runs the unit tests and the end-to-end suite on Windows, macOS and Linux.
+# Started by hand only (Actions → E2E tests → Run workflow): macOS minutes count 10×.
+on:
+  workflow_dispatch:
+    inputs:
+      big_gb:
+        description: "Size of the largest test file, in GB"
+        default: "1"
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libdbus-1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --release
+
+      - name: End-to-end suite
+        working-directory: src-tauri
+        shell: bash
+        env:
+          SKINK_E2E_BIG_GB: ${{ inputs.big_gb }}
+        run: |
+          export SKINK_E2E_A="$RUNNER_TEMP/skink-a"
+          export SKINK_E2E_B="$RUNNER_TEMP/skink-b"
+          mkdir -p "$SKINK_E2E_A" "$SKINK_E2E_B"
+          cargo test --release e2e -- --ignored --test-threads=1 --nocapture

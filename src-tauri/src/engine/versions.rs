@@ -28,8 +28,10 @@ fn split_rel(rel: &str) -> (&str, &str) {
 /// Keep the current file at `rel` as a version. `copy` leaves the original in place.
 /// Keep the current content of `rel` as a version before it is replaced or deleted.
 /// `copy` keeps the file in place (needed when it is about to be updated block by block).
-pub fn preserve(store: &dyn Store, rel: &str, copy: bool) -> Result<(), String> {
-    let Some(meta) = store.stat(rel)? else { return Ok(()) };
+/// Keep the current `rel` as a version. Returns where it went when it was *moved* (not copied),
+/// so a caller whose replacement then fails can put it back with [`undo_preserve`].
+pub fn preserve(store: &dyn Store, rel: &str, copy: bool) -> Result<Option<String>, String> {
+    let Some(meta) = store.stat(rel)? else { return Ok(None) };
     let (dir, name) = split_rel(rel);
     let (stem, ext) = split_name(name);
     let vdir = join(DIR, dir);
@@ -43,10 +45,18 @@ pub fn preserve(store: &dyn Store, rel: &str, copy: bool) -> Result<(), String> 
     if copy {
         let mut r = store.open_read(rel)?;
         store.write(&target, &mut r, meta.size, meta.mtime)?;
+        Ok(None)
     } else {
         store.rename(rel, &target)?;
+        Ok(Some(target))
     }
-    Ok(())
+}
+
+/// Put a version moved by [`preserve`] back in place, if nothing has been written there since.
+pub fn undo_preserve(store: &dyn Store, rel: &str, moved_to: &str) {
+    if matches!(store.stat(rel), Ok(None)) {
+        let _ = store.rename(moved_to, rel);
+    }
 }
 
 #[derive(Serialize, Clone, Debug)]
