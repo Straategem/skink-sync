@@ -139,13 +139,11 @@ pub struct Settings {
     pub paused: bool,
     pub launch_at_login: bool,
     pub start_minimized: bool,
-    /// What the window close button does: "minimize" (to the taskbar / Dock) or "tray".
-    pub close_action: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false, close_action: "minimize".into() }
+        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false }
     }
 }
 

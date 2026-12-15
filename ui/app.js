@@ -128,11 +128,23 @@ function overall() {
 
 function renderNav() {
   const o = overall();
-  $("#g-pause").innerHTML = o.s.paused ? `${ICON.play} Resume syncing` : `${ICON.pause} Pause`;
   const badge = $("#nav-jobs-badge");
   badge.hidden = !(o.errors + o.conflicts);
   badge.textContent = o.errors + o.conflicts;
 }
+
+// Headline shown when everything is up to date — a new one is picked each time the app opens.
+const TAGLINES = [
+  "Shed the old.<br>Sync the new.",
+  "Get your files<br>into formation.",
+  "Never lose the tail end<br>of a file.",
+  "Shed happens.<br>Stay in sync.",
+  "A little lizard,<br>a lot of syncing.",
+  "Stop chasing your tail.<br>Start syncing.",
+  "Keep your data close,<br>your backups closer.",
+  "Don't let your files<br>crawl off.",
+];
+const TAGLINE = TAGLINES[Math.floor(Math.random() * TAGLINES.length)];
 
 function heroCopy(o) {
   if (!snap.jobs.length) return ["Get started", "Your files,<br>always in sync.", "Pair two folders and Skink Sync keeps them identical in the background — checked, versioned and gentle on your connection."];
@@ -140,7 +152,7 @@ function heroCopy(o) {
   if (o.errors) return [`${o.errors} job${o.errors > 1 ? "s" : ""} need attention`, "A few files<br>need you.", "Something stopped a job from finishing. Open it below to see what happened."];
   if (o.running) return [`Syncing ${esc(o.running.name)}`, "Files moving,<br>quietly.", "Skink Sync is working in the background. Carry on — it stays within your bandwidth limit."];
   if (o.conflicts) return [`${o.conflicts} conflict${o.conflicts > 1 ? "s" : ""} to review`, "Almost<br>in sync.", "Some files changed on both sides. Pick which version to keep and you're done."];
-  return ["All up to date", "Your files—<br>finally in sync.", "Every job is up to date and every copy is checksum-verified. Skink Sync keeps watching in the background."];
+  return ["All up to date", TAGLINE, "Every job is up to date and every copy is checksum-verified. Skink Sync keeps watching in the background."];
 }
 
 function heroArt(o) {
@@ -228,7 +240,8 @@ function renderJobs() {
         <h1>${title}</h1>
         <p class="lead">${lead}</p>
         <div class="hero-cta">${cta}
-          <button class="link-under" data-act="bandwidth">${ICON.gauge} Bandwidth: ${bw(o.s.bandwidth_kbps)}</button></div>
+          <button class="link-under" data-act="bandwidth">${ICON.gauge} Bandwidth: ${bw(o.s.bandwidth_kbps)}</button>
+          ${snap.jobs.length ? `<button class="link-under" data-act="pause">${o.s.paused ? `${ICON.play} Resume syncing` : `${ICON.pause} Pause syncing`}</button>` : ""}</div>
       </div>
       ${heroArt(o)}
     </section>
@@ -330,22 +343,13 @@ function renderSettings() {
         <div class="stepper"><button data-par="-1">−</button><span id="par">${s.parallel}</span><button data-par="1">+</button></div></div>
     </div>
     <div class="scard">
-      <div class="scard-head"><i class="i-red">${ICON.x}</i><h3>Close button</h3></div>
-      <div class="toggle-row"><div class="t"><span>What the window's ✕ does. Syncing keeps running either way.</span></div></div>
-      <div class="seg" id="close-seg">
-        <button data-close="minimize" class="${s.close_action !== "tray" ? "sel" : ""}">Minimise to taskbar</button>
-        <button data-close="tray" class="${s.close_action === "tray" ? "sel" : ""}">Hide to tray</button>
-      </div>
-      <div class="hint" style="margin-top:8px">“Hide to tray” frees the window's memory; reopen from the tray icon.</div>
-    </div>
-    <div class="scard">
       <div class="scard-head"><i class="i-yellow">${ICON.power}</i><h3>Startup</h3></div>
       ${toggle("launch_at_login", "Launch at login", "Start automatically when you sign in.", s.launch_at_login)}
       ${toggle("start_minimized", "Start in the background", "Start without opening this window.", s.start_minimized)}
     </div>
     <div class="scard">
       <div class="scard-head"><i class="i-tan">${ICON.info}</i><h3>About</h3></div>
-      <div class="muted">Skink Sync ${esc(snap.version)} · built in Rust. Syncing runs in a small background service; use <b>Quit</b> in the tray menu to stop it completely.</div>
+      <div class="muted">Skink Sync ${esc(snap.version)} · built in Rust. Closing this window (✕) keeps Skink Sync running in the tray — syncing carries on and the window's memory is freed. Use <b>Quit</b> in the tray menu to stop it completely.</div>
     </div>
   </div>`;
 }
@@ -376,7 +380,6 @@ function setView(v) {
 
 document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
 $("#btn-new").addEventListener("click", () => editJob(null));
-$("#g-pause").addEventListener("click", () => call("set_paused", { paused: !snap.settings.paused }));
 
 
 const viewSettings = $("#view-settings");
@@ -403,8 +406,6 @@ viewSettings.addEventListener("click", async (e) => {
     renderSettings();
     toast(`Bandwidth limit: ${bw(+chip.dataset.bw)}`);
   }
-  const cl = e.target.closest("[data-close]");
-  if (cl) { await saveSettings({ close_action: cl.dataset.close }); renderSettings(); toast(cl.dataset.close === "tray" ? "✕ now hides to the tray" : "✕ now minimises to the taskbar"); return; }
   const par = e.target.closest("[data-par]");
   if (par) {
     const v = Math.min(8, Math.max(1, snap.settings.parallel + +par.dataset.par));
@@ -422,6 +423,7 @@ $("#view-jobs").addEventListener("click", (e) => {
     case "new": return editJob(null);
     case "runall": return call("run_all").then(() => toast("Synchronising all jobs"));
     case "bandwidth": return setView("settings");
+    case "pause": return call("set_paused", { paused: !snap.settings.paused });
     case "run": return call("run_job", { id });
     case "stop": return call("stop_job", { id });
     case "open": return call("open_folder", { path: b.dataset.path });
@@ -940,7 +942,7 @@ function demoBackend() {
   const now = Date.now();
   const listeners = [];
   const state = {
-    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, close_action: "minimize" },
+    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false },
     running: "b",
     rate: 3_400_000,
     version: "1.0.0",

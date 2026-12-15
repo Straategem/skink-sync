@@ -139,8 +139,9 @@ lightness and control over bandwidth.
 ## 6. Important decisions and constraints
 
 - **Rust + Tauri, not Electron**, for size and memory. Window is optional; the service runs alone.
-- **Close button** minimises to the taskbar by default; Settings offers "Hide to tray" (frees the
-  WebView's memory). Only *Quit* in the tray menu stops syncing.
+- **Close button (✕)** closes the window: it leaves the taskbar but Skink Sync keeps running in the
+  tray and syncing carries on (the WebView is freed). Minimise works as normal. Only *Quit* in the
+  tray menu stops syncing.
 - **Licensing:** free licence via a **Creem** $0 product; signup on Creem's checkout (name + email,
   key delivered by email). Creem's licence API needs the secret API key, so the app calls the
   **licence proxy** (Cloudflare Worker) — the API key must **never** be put in the app or repo.

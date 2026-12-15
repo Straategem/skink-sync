@@ -45,10 +45,6 @@ fn show_main(app: &AppHandle) {
         .build();
 }
 
-fn close_to_tray(app: &AppHandle) -> bool {
-    app.try_state::<AppState>().map(|s| s.0.settings().close_action == "tray").unwrap_or(false)
-}
-
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
@@ -344,24 +340,10 @@ fn main() {
             svc.start();
             if !start_hidden {
                 show_main(app.handle());
-            } else if !close_to_tray(app.handle()) {
-                // "Start in the background" in taskbar mode: start minimised on the taskbar.
-                show_main(app.handle());
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.minimize();
-                }
             }
             Ok(())
         })
         .on_window_event(|_w, ev| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = ev {
-                // Default: the close button minimises to the taskbar / Dock and syncing carries on.
-                // With "Hide to tray" the window is destroyed to free the web view's memory.
-                if !close_to_tray(_w.app_handle()) {
-                    api.prevent_close();
-                    let _ = _w.minimize();
-                }
-            }
             if let tauri::WindowEvent::Destroyed = ev {
                 #[cfg(target_os = "macos")]
                 let _ = _w.app_handle().set_activation_policy(tauri::ActivationPolicy::Accessory);
