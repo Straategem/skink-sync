@@ -1,9 +1,10 @@
 {
   "name": "skink-sync",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Skink Sync - lightweight background file synchronisation",
   "scripts": {
+    "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "icons": "tauri icon assets/icon-source.png -o src-tauri/icons",

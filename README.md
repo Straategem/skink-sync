@@ -82,6 +82,19 @@ Actions workflow (`.github/workflows/release.yml`) builds all three when you pus
 Previewing the interface without building: serve the `ui/` folder with any static server — in a
 plain browser it runs against built-in demo data.
 
+## Licensing
+
+Skink Sync is free, but needs a licence: people sign up (name + email) on a Creem checkout page for
+a $0 product and receive a key by email. The app blocks syncing until a key is activated
+(activation screen on first start; **◆ Licenced** pill in the top bar opens the licence manager).
+
+- The app talks to `licence-proxy/` (a Cloudflare Worker), never to Creem directly — Creem’s licence
+  API needs the secret API key, which must not ship in the app. Setup: `licence-proxy/README.md`.
+- Re-checked online every 24 h; if the server can’t be reached the last good check is honoured
+  for 7 days. Revoked / expired / disabled keys stop syncing immediately.
+- Fill in before release (build-time env vars, defaults in `src-tauri/src/licence.rs`):
+  `SKINK_LICENCE_API`, `SKINK_CHECKOUT_URL`, `SKINK_SUPPORT_EMAIL`.
+
 ## Branding
 
 - Colours come from the Skink Sync logo (purple, red-orange, blue, yellow on a warm cream

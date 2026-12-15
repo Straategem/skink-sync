@@ -60,6 +60,7 @@ pub struct Snapshot {
     pub running: Option<String>,
     pub activity: Vec<Activity>,
     pub version: String,
+    pub licence: crate::licence::LicenceView,
 }
 
 type Emitter = Box<dyn Fn(Snapshot) + Send + Sync>;
@@ -82,6 +83,9 @@ pub struct Service {
     changed: AtomicBool,
     rate: AtomicU64,
     emitter: Mutex<Option<Emitter>>,
+    /// Syncing only runs while this is true (an active, checked licence).
+    licensed: AtomicBool,
+    licence: Mutex<crate::licence::LicenceView>,
 }
 
 fn new_id() -> String {
@@ -115,6 +119,8 @@ impl Service {
             changed: AtomicBool::new(true),
             rate: AtomicU64::new(0),
             emitter: Mutex::default(),
+            licensed: AtomicBool::new(false),
+            licence: Mutex::default(),
         });
         let jobs = svc.config.lock().unwrap().jobs.clone();
         for j in &jobs {
@@ -234,6 +240,20 @@ impl Service {
         }
         self.touch();
         Ok(())
+    }
+
+    /// Applies the licence state. Without a licence nothing is synchronised and a running job stops.
+    pub fn set_licence(&self, v: crate::licence::LicenceView) {
+        let was = self.licensed.swap(v.licensed, Ordering::SeqCst);
+        if was && !v.licensed {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.log("", "warn", format!("Syncing stopped: {}", v.message));
+        } else if !was && v.licensed {
+            self.log("", "ok", "Licence active — syncing enabled");
+            self.cv.notify_all();
+        }
+        *self.licence.lock().unwrap() = v;
+        self.touch();
     }
 
     pub fn save_settings(&self, mut s: Settings) -> Result<(), String> {
@@ -453,6 +473,7 @@ impl Service {
             running: self.running.lock().unwrap().clone(),
             activity: self.activity.lock().unwrap().iter().take(150).cloned().collect(),
             version: env!("CARGO_PKG_VERSION").into(),
+            licence: self.licence.lock().unwrap().clone(),
         }
     }
 
@@ -568,7 +589,7 @@ fn worker(me: Weak<Service>) {
         let id = {
             let mut q = svc.queue.lock().unwrap();
             loop {
-                if !svc.settings().paused {
+                if !svc.settings().paused && svc.licensed.load(Ordering::SeqCst) {
                     if let Some(id) = q.pop_front() {
                         break Some(id);
                     }

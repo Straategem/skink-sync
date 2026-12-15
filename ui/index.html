@@ -8,6 +8,16 @@
 </head>
 <body>
   <div class="app">
+    <div class="utilbar">
+      <button class="upill" id="btn-bug" title="Email a bug report">
+        <svg viewBox="0 0 24 24"><path d="M8 8a4 4 0 0 1 8 0v1H8z"/><rect x="7" y="9" width="10" height="11" rx="5"/><path d="M12 13v7M3 13h4M17 13h4M4 8l3 2M20 8l-3 2M4 19l3-2M20 19l-3-2"/></svg>Report Bug
+      </button>
+      <button class="upill" id="btn-support" title="Email support">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6v.6M12 17h.01"/></svg>Support
+      </button>
+      <button class="upill lic" id="btn-licence"></button>
+      <span class="upill ver" id="app-ver">v1.0 BETA</span>
+    </div>
     <header class="topnav">
       <div class="brand">
         <img class="brand-full" src="brand.png" alt="Skink Sync" />
@@ -44,6 +54,8 @@
       <div class="modal-foot" id="modal-foot"></div>
     </div>
   </div>
+
+  <div class="gate" id="gate" hidden></div>
 
   <div class="menu" id="menu" hidden></div>
   <div class="toasts" id="toasts"></div>

@@ -400,3 +400,59 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
   .topnav { padding: 14px 20px; }
   .view { padding: 6px 20px 32px; }
 }
+
+/* ---------- Utility bar (Report Bug · Support · Licence · Version) ---------- */
+.utilbar { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 10px 32px 0; flex: none; }
+.upill {
+  display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 7px;
+  background: #1d2741; color: #fff; border: 1.5px solid #2d3a5c; font-size: 12.5px; font-weight: 700;
+  cursor: pointer; white-space: nowrap; box-shadow: 0 1px 0 rgba(0, 0, 0, .15);
+}
+.upill svg { width: 15px; height: 15px; }
+.upill:hover { background: #26335a; }
+.upill.lic { background: #1f8f4e; border-color: #2aa55f; }
+.upill.lic:hover { background: #1a7b43; }
+.upill.lic.warn { background: #c98a00; border-color: #e0a10d; }
+.upill.lic.off { background: var(--red); border-color: #ff6a3d; }
+.upill.ver { cursor: default; background: #1d2741; padding: 0 11px; letter-spacing: .02em; }
+.upill.ver:hover { background: #1d2741; }
+.upill .gem { font-size: 11px; }
+
+/* ---------- Licence gate ---------- */
+.gate {
+  position: fixed; inset: 0; z-index: 25; background: var(--cream); display: grid; place-items: center;
+  padding: 24px; overflow: auto; animation: fade .2s;
+}
+.gate .shape { position: fixed; }
+.gate-card {
+  position: relative; z-index: 1; width: min(560px, 100%); background: var(--white); border-radius: 24px;
+  box-shadow: var(--shadow-lg); padding: 34px 36px 28px;
+}
+.gate-card .logo { height: 46px; display: block; margin-bottom: 22px; }
+.gate-card h1 { font-family: var(--display); font-weight: 800; font-size: 34px; letter-spacing: -.045em; line-height: 1.02; margin: 0 0 10px; }
+.gate-card > p { color: var(--ink-2); margin: 0 0 22px; font-size: 15px; }
+.gate-step { display: flex; gap: 14px; padding: 16px 0; border-top: 1px solid var(--line); }
+.gate-step .n {
+  width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none;
+  font-family: var(--display); font-weight: 800; color: #fff; background: var(--purple);
+}
+.gate-step:nth-of-type(2) .n { background: var(--yellow); color: var(--ink); }
+.gate-step .body { flex: 1; min-width: 0; }
+.gate-step b { display: block; font-size: 15px; margin-bottom: 3px; }
+.gate-step .hint { margin-bottom: 10px; }
+.gate-alert { padding: 10px 12px; border-radius: 10px; font-size: 13px; font-weight: 600; margin-bottom: 16px; background: var(--yellow-soft); color: #7a5300; }
+.gate-alert.err { background: var(--red-soft); color: #b12a05; }
+.gate-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; border-top: 1px solid var(--line); padding-top: 14px; margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+.gate-foot button { border: 0; background: none; padding: 0; font-weight: 700; cursor: pointer; text-decoration: underline; color: var(--ink-2); }
+.key-input { font-family: ui-monospace, "Cascadia Code", Menlo, Consolas, monospace; letter-spacing: .03em; user-select: text; }
+
+/* Licence manager modal */
+.lic-status { display: flex; align-items: center; gap: 14px; padding: 4px 0 16px; }
+.lic-status .big { width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; color: #fff; background: #1f8f4e; flex: none; }
+.lic-status .big.warn { background: #c98a00; }
+.lic-status .big.off { background: var(--red); }
+.lic-status .big svg { width: 26px; height: 26px; }
+.lic-status b { font-family: var(--display); font-size: 20px; font-weight: 800; letter-spacing: -.03em; display: block; }
+.kv { display: grid; grid-template-columns: 150px 1fr; gap: 9px 12px; font-size: 13.5px; padding: 14px 0; border-top: 1px solid var(--line); }
+.kv span { color: var(--muted); }
+.kv b { font-weight: 650; user-select: text; }

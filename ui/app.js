@@ -111,6 +111,7 @@ async function call(cmd, args) {
 function render() {
   if (!snap) return;
   renderNav();
+  renderLicence();
   if (view === "jobs") renderJobs();
   if (view === "activity") renderActivity();
 }
@@ -749,6 +750,173 @@ async function showConflicts(job) {
 }
 
 // ---------------------------------------------------------------------------
+// Licence: top-bar pills, activation gate, licence manager
+// ---------------------------------------------------------------------------
+const GEM = '<span class="gem">◆</span>';
+let gateError = "";
+let gateBusy = false;
+
+function versionLabel() {
+  const v = String(snap.version || "").split(/[ .]/);
+  return `v${v[0] || "1"}.${v[1] || "0"} BETA`;
+}
+
+function sysInfo() {
+  const ua = navigator.userAgent;
+  const os = /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Unknown OS";
+  return `Skink Sync ${snap.version} · ${os}`;
+}
+
+function mailto(subject, body) {
+  const to = (snap.licence && snap.licence.support_email) || "";
+  return `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+}
+
+function openLink(url) {
+  if (T) return call("open_link", { url });
+  window.open(url, "_blank");
+}
+
+function renderLicence() {
+  const l = snap.licence || { state: "none", licensed: false };
+  $("#app-ver").textContent = versionLabel();
+  const b = $("#btn-licence");
+  b.className = "upill lic" + (l.state === "offline" ? " warn" : l.licensed ? "" : " off");
+  b.innerHTML = l.licensed ? `${GEM} Licenced` : `${GEM} Get free licence`;
+  b.title = l.licensed ? (l.state === "offline" ? l.message : "Licence active — manage") : "Activate Skink Sync";
+  renderGate(l);
+}
+
+function renderGate(l) {
+  const g = $("#gate");
+  if (l.licensed) {
+    g.hidden = true;
+    return;
+  }
+  // Don't wipe what the user is typing on every background refresh.
+  const typed = $("#gate-key") ? $("#gate-key").value : "";
+  const wasOpen = !g.hidden;
+  g.hidden = false;
+  const alert =
+    gateError ? `<div class="gate-alert err">${esc(gateError)}</div>`
+    : l.state === "none" ? ""
+    : `<div class="gate-alert ${l.state === "invalid" ? "err" : ""}">${esc(l.message)}</div>`;
+  const recheck = l.state === "offline_expired"
+    ? `<button class="btn btn-dark" data-g="check">${ICON.sync} Check now</button>` : "";
+  g.innerHTML = `
+    <div class="shape s-purple" style="right:0;top:80px;width:150px;height:300px;border-radius:150px 0 0 0"></div>
+    <div class="shape s-yellow" style="left:6%;bottom:0;width:180px;height:90px;border-radius:180px 180px 0 0"></div>
+    <div class="shape s-blue" style="right:12%;bottom:0;width:130px;height:130px;border-radius:130px 0 0 0"></div>
+    <div class="gate-card">
+      <img class="logo" src="brand.png" alt="Skink Sync" />
+      <h1>Activate Skink Sync</h1>
+      <p>Skink Sync is free — you just need a licence. It takes about a minute.</p>
+      ${alert}
+      <div class="gate-step">
+        <div class="n">1</div>
+        <div class="body"><b>Get your free licence</b>
+          <div class="hint">Enter your name and email on the secure sign-up page. Your licence key is shown there and emailed to you.</div>
+          <button class="btn btn-primary" data-g="signup">Sign up — it's free ${ICON.one}</button></div>
+      </div>
+      <div class="gate-step">
+        <div class="n">2</div>
+        <div class="body"><b>Paste your licence key</b>
+          <div class="row" style="margin-top:8px">
+            <input class="input key-input" id="gate-key" placeholder="Your licence key" autocomplete="off" spellcheck="false" value="${esc(typed)}" />
+            <button class="btn btn-dark" data-g="activate" ${gateBusy ? "disabled" : ""}>${gateBusy ? "Activating…" : "Activate"}</button>
+          </div>
+          ${recheck ? `<div class="row" style="margin-top:10px">${recheck}</div>` : ""}</div>
+      </div>
+      <div class="gate-foot"><span>${esc(sysInfo())}</span><button data-g="support">Need help?</button></div>
+    </div>`;
+  if (!wasOpen) setTimeout(() => $("#gate-key") && $("#gate-key").focus(), 50);
+}
+
+async function activateKey() {
+  const key = ($("#gate-key").value || "").trim();
+  if (!key) { gateError = "Paste the licence key from your email first."; return renderGate(snap.licence); }
+  gateBusy = true; gateError = ""; renderGate(snap.licence);
+  try {
+    snap.licence = await api.invoke("licence_activate", { key });
+    toast("Licence activated — syncing is on");
+  } catch (e) {
+    gateError = String(e);
+  } finally {
+    gateBusy = false;
+    renderLicence();
+  }
+}
+
+$("#gate").addEventListener("click", async (e) => {
+  const a = e.target.closest("[data-g]")?.dataset.g;
+  if (a === "signup") openLink(snap.licence.checkout_url);
+  if (a === "activate") activateKey();
+  if (a === "support") openLink(mailto("Skink Sync licence help", `\n\n—\n${sysInfo()}`));
+  if (a === "check") {
+    gateError = "";
+    snap.licence = await call("licence_check").catch(() => snap.licence);
+    renderLicence();
+  }
+});
+$("#gate").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "gate-key") activateKey(); });
+
+$("#btn-bug").addEventListener("click", () =>
+  openLink(mailto("Skink Sync bug report", `What happened:\n\n\nWhat I expected:\n\n\nSteps to reproduce:\n1.\n2.\n\n—\n${sysInfo()}`)));
+$("#btn-support").addEventListener("click", () => openLink(mailto("Skink Sync support", `\n\n—\n${sysInfo()}`)));
+$("#btn-licence").addEventListener("click", () => (snap.licence && snap.licence.licensed ? showLicence() : renderGate(snap.licence)));
+
+function fmtDate(ms) {
+  return ms ? new Date(ms).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+}
+
+function showLicence() {
+  const l = snap.licence;
+  const cls = l.state === "offline" ? "warn" : "";
+  const title = l.state === "offline" ? "Licenced — offline" : "Licence active";
+  modal("Licence", `
+    <div class="lic-status"><div class="big ${cls}">${ICON.shield}</div>
+      <div><b>${title}</b><span class="muted">${esc(l.state === "offline" ? l.message : "Skink Sync is free for you to use. Thank you for signing up!")}</span></div></div>
+    <div class="kv">
+      <span>Licence key</span><b>${esc(l.key_hint)}</b>
+      <span>This computer</span><b>${esc(l.device)}</b>
+      <span>Activated</span><b>${fmtDate(l.activated_at)}</b>
+      <span>Last checked</span><b>${fmtDate(l.last_validated)}</b>
+      <span>Expires</span><b>${l.expires_at ? fmtDate(Date.parse(l.expires_at)) : "Never"}</b>
+      ${l.grace_until ? `<span>Works offline until</span><b>${fmtDate(l.grace_until)}</b>` : ""}
+    </div>
+    <div class="hint">Moving to a new computer? Deactivate here first to free this computer's activation.</div>`,
+    `<button class="btn btn-ghost" data-l="deactivate">Deactivate this computer</button>
+     <button class="btn" data-l="check">${ICON.sync} Check now</button>
+     <button class="btn btn-primary" data-l="close">Done</button>`, true);
+  $("#modal-foot").onclick = async (e) => {
+    const a = e.target.closest("[data-l]")?.dataset.l;
+    if (a === "close") closeModal();
+    if (a === "check") {
+      snap.licence = await call("licence_check");
+      renderLicence();
+      if (snap.licence.licensed) showLicence(); else closeModal();
+      toast(snap.licence.state === "active" ? "Licence checked — all good" : snap.licence.message, !snap.licence.licensed);
+    }
+    if (a === "deactivate") confirmDeactivate();
+  };
+}
+
+function confirmDeactivate() {
+  modal("Deactivate this computer?", `<p>Syncing on this computer <b>stops</b> until a licence is activated again. Your files and jobs are not changed, and you can reuse the same key here or on another computer.</p>`,
+    `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="ok">Deactivate</button>`, true);
+  $("#modal-foot").onclick = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "cancel") return showLicence();
+    if (x === "ok") {
+      snap.licence = await call("licence_deactivate");
+      closeModal();
+      renderLicence();
+      toast("This computer was deactivated");
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 (async () => {
@@ -775,7 +943,8 @@ function demoBackend() {
     settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, close_action: "minimize" },
     running: "b",
     rate: 3_400_000,
-    version: "0.1.0 (preview)",
+    version: "1.0.0",
+    licence: { state: "none", licensed: false, message: "Activate your free licence to start syncing.", checkout_url: "https://www.creem.io", support_email: "support@example.com", device: "Demo PC (Windows)" },
     activity: [
       { time: now - 60_000, job: "Photography", kind: "ok", message: "Synchronised: 14 copied (212 MB sent), 14 verified" },
       { time: now - 600_000, job: "Documents Backup", kind: "ok", message: "Integrity check: 100.0% — 4,812 of 4,812 files identical" },
@@ -794,6 +963,15 @@ function demoBackend() {
   const emit = () => listeners.forEach((f) => f(structuredClone(state)));
   const handlers = {
     get_snapshot: () => structuredClone(state),
+    licence_activate: ({ key }) => {
+      if (key.length < 8) throw "That doesn't look like a licence key — paste the full key from your email.";
+      state.licence = { ...state.licence, state: "active", licensed: true, message: "", key_hint: key.slice(0, 4) + "••••" + key.slice(-4), activated_at: Date.now(), last_validated: Date.now(), expires_at: null };
+      emit();
+      return structuredClone(state.licence);
+    },
+    licence_check: () => structuredClone(state.licence),
+    licence_deactivate: () => { state.licence = { ...state.licence, state: "none", licensed: false, message: "Activate your free licence to start syncing." }; emit(); return structuredClone(state.licence); },
+    open_link: () => {},
     run_all: () => {},
     run_job: () => {},
     stop_job: () => {},

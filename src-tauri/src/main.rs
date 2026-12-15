@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod licence;
 mod service;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,7 @@ use engine::versions::VersionItem;
 use service::{Service, Snapshot};
 
 struct AppState(Arc<Service>);
+struct LicenceState(Arc<licence::Licence>);
 
 type R<T> = Result<T, String>;
 
@@ -152,6 +154,55 @@ fn open_folder(path: String) -> R<()> {
     std::process::Command::new(cmd).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+async fn licence_activate(key: String, s: State<'_, AppState>, l: State<'_, LicenceState>) -> R<licence::LicenceView> {
+    let (svc, lic) = (s.0.clone(), l.0.clone());
+    blocking(move || {
+        let v = lic.activate(&key)?;
+        svc.set_licence(v.clone());
+        Ok(v)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn licence_check(s: State<'_, AppState>, l: State<'_, LicenceState>) -> R<licence::LicenceView> {
+    let (svc, lic) = (s.0.clone(), l.0.clone());
+    blocking(move || {
+        let v = lic.validate();
+        svc.set_licence(v.clone());
+        Ok(v)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn licence_deactivate(s: State<'_, AppState>, l: State<'_, LicenceState>) -> R<licence::LicenceView> {
+    let (svc, lic) = (s.0.clone(), l.0.clone());
+    blocking(move || {
+        lic.deactivate()?;
+        let v = lic.view();
+        svc.set_licence(v.clone());
+        Ok(v)
+    })
+    .await
+}
+
+/// Opens a web page or a new email. Only https and mailto links are allowed.
+#[tauri::command]
+fn open_link(url: String) -> R<()> {
+    if !(url.starts_with("https://") || url.starts_with("mailto:")) {
+        return Err("Only web and email links can be opened".into());
+    }
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
 fn tray_tooltip(snap: &Snapshot) -> String {
     if snap.settings.paused {
         return "Skink Sync — paused".into();
@@ -194,7 +245,11 @@ fn main() {
             list_conflicts,
             resolve_conflict,
             pick_folder,
-            open_folder
+            open_folder,
+            licence_activate,
+            licence_check,
+            licence_deactivate,
+            open_link
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -205,7 +260,31 @@ fn main() {
                 Some(d) => std::path::PathBuf::from(d),
                 None => app.path().app_config_dir()?,
             };
-            let svc = Service::new(dir).map_err(std::io::Error::other)?;
+            let svc = Service::new(dir.clone()).map_err(std::io::Error::other)?;
+
+            // Licence: decide from the saved state straight away (works offline), then re-check online
+            // at start-up and every 24 h. Re-evaluated every 30 min so the offline grace period ends on time.
+            let lic = Arc::new(licence::Licence::load(&dir));
+            svc.set_licence(lic.view());
+            {
+                let (lic, svc) = (lic.clone(), svc.clone());
+                std::thread::Builder::new()
+                    .name("skink-licence".into())
+                    .spawn(move || {
+                        let mut first = true;
+                        loop {
+                            if lic.has_key() && (first || lic.due()) {
+                                svc.set_licence(lic.validate());
+                            } else {
+                                svc.set_licence(lic.view());
+                            }
+                            first = false;
+                            std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+                        }
+                    })
+                    .expect("licence thread");
+            }
+            app.manage(LicenceState(lic.clone()));
 
             // Tray icon and menu.
             let open = MenuItem::with_id(app, "open", "Open Skink Sync", true, None::<&str>)?;
@@ -260,7 +339,7 @@ fn main() {
                 }
             }));
 
-            let start_hidden = minimized_arg || svc.settings().start_minimized;
+            let start_hidden = (minimized_arg || svc.settings().start_minimized) && lic.view().licensed;
             app.manage(AppState(svc.clone()));
             svc.start();
             if !start_hidden {

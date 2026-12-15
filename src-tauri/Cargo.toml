@@ -1,6 +1,6 @@
 [package]
 name = "skink-sync"
-version = "0.1.0"
+version = "1.0.0"
 description = "Skink Sync - lightweight background file synchronisation and backup"
 edition = "2021"
 rust-version = "1.77"
@@ -20,6 +20,7 @@ walkdir = "2"
 blake3 = "1"
 globset = "0.4"
 filetime = "0.2"
+ureq = { version = "2", features = ["json"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
