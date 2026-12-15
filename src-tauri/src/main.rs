@@ -37,9 +37,22 @@ fn show_main(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
+    // Open large enough to show the overview and the job cards without scrolling, capped to the
+    // screen (in logical pixels, leaving room for the taskbar / menu bar).
+    let (sw, sh) = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| {
+            let s = m.scale_factor();
+            (m.size().width as f64 / s, m.size().height as f64 / s)
+        })
+        .unwrap_or((1366.0, 768.0));
+    let width = (sw * 0.9).min(1320.0).max(880.0);
+    let height = (sh - 110.0).min(1010.0).max(600.0);
     let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Skink Sync")
-        .inner_size(1060.0, 720.0)
+        .inner_size(width, height)
         .min_inner_size(880.0, 600.0)
         .center()
         .build();
@@ -191,7 +204,9 @@ fn open_link(url: String) -> R<()> {
         return Err("Only web and email links can be opened".into());
     }
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    // Explorer goes through ShellExecute, which also reaches Store-app handlers such as the new
+    // Outlook (rundll32 url.dll does not).
+    let r = std::process::Command::new("explorer.exe").arg(&url).spawn();
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg(&url).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
