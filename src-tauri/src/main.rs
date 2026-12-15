@@ -169,6 +169,31 @@ async fn create_remote_dir(s: State<'_, AppState>, conn: String, path: String) -
     blocking(move || svc.create_remote_dir(&conn, &path)).await
 }
 
+/// Set to stop a cloud sign-in that is waiting for the browser.
+static SIGN_IN_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sign in to Google Drive / Dropbox / OneDrive in the browser and save the connection
+/// (the refresh token goes to the system keychain).
+#[tauri::command]
+async fn connect_cloud(s: State<'_, AppState>, kind: String, name: String, id: Option<String>) -> R<engine::store::Connection> {
+    let svc = s.0.clone();
+    blocking(move || {
+        use std::sync::atomic::Ordering;
+        SIGN_IN_CANCEL.store(false, Ordering::Relaxed);
+        let signed = engine::store::oauth::sign_in(&kind, &|url| open_link(url.to_string()), &SIGN_IN_CANCEL)?;
+        let mut c = engine::store::Connection { id: id.unwrap_or_default(), name, kind, ..Default::default() };
+        c.options.insert("account".into(), signed.account);
+        let secret = engine::store::Secret { refresh_token: signed.refresh_token, ..Default::default() };
+        svc.save_connection(c, Some(secret))
+    })
+    .await
+}
+
+#[tauri::command]
+fn cancel_cloud_sign_in() {
+    SIGN_IN_CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> R<Option<String>> {
     blocking(move || {
@@ -292,6 +317,8 @@ fn main() {
             test_connection,
             browse_remote,
             create_remote_dir,
+            connect_cloud,
+            cancel_cloud_sign_in,
             open_folder,
             licence_activate,
             licence_check,

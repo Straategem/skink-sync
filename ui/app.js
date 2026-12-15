@@ -251,6 +251,15 @@ function renderJobs() {
     </div>`;
 }
 
+function pathRow(loc, label) {
+  const l = parseLoc(loc);
+  if (l.remote) {
+    const c = connById(l.conn);
+    return `<div class="path remote" title="${esc(locLabel(loc))}">${ICON.cloud}<span class="lbl">${label}</span><span class="p"><span class="kind-badge sm ${kindOf(c).cls}">${esc(kindOf(c).label)}</span> ${esc(c ? c.name : "Missing connection")} › ${esc(l.path || "top level")}</span></div>`;
+  }
+  return `<div class="path" data-act="open" data-path="${esc(loc)}" title="${esc(loc)}">${ICON.folder}<span class="lbl">${label}</span><span class="p">&lrm;${esc(loc)}&lrm;</span></div>`;
+}
+
 function jobCard(j) {
   const m = MODES[j.mode] || MODES.two_way;
   const st = j.status;
@@ -282,8 +291,8 @@ function jobCard(j) {
     </div>
     <div class="job-body">
       <div class="route ${two ? "two" : "one"}">
-        <div class="path" data-act="open" data-path="${esc(j.left)}" title="${esc(j.left)}">${ICON.folder}<span class="lbl">${two ? "Left" : "From"}</span><span class="p">&lrm;${esc(j.left)}&lrm;</span></div>
-        <div class="path" data-act="open" data-path="${esc(j.right)}" title="${esc(j.right)}">${ICON.folder}<span class="lbl">${two ? "Right" : "To"}</span><span class="p">&lrm;${esc(j.right)}&lrm;</span></div>
+        ${pathRow(j.left, two ? "Left" : "From")}
+        ${pathRow(j.right, two ? "Right" : "To")}
         <div class="arrow">${two ? ICON.two : ICON.one}</div>
       </div>
       <div class="job-status ${line.cls}"><span class="dot ${line.dot}"></span><span class="txt">${line.html}</span></div>
@@ -320,8 +329,9 @@ function renderSettings() {
   const idx = Math.max(0, BW_STOPS.indexOf(s.bandwidth_kbps));
   const custom = !BW_STOPS.includes(s.bandwidth_kbps);
   const presets = [[512, "Light"], [5120, "Balanced"], [25600, "Fast"], [0, "Unlimited"]];
-  $("#view-settings").innerHTML = pageHead("Settings", "Bandwidth, performance and how Skink Sync starts and closes.") + `
+  $("#view-settings").innerHTML = pageHead("Settings", "Connections, bandwidth, performance and how Skink Sync starts.") + `
   <div class="settings">
+    ${renderConnectionsCard()}
     <div class="scard wide">
       <div class="scard-head"><i class="i-blue">${ICON.gauge}</i><h3>Background bandwidth</h3></div>
       <div class="muted">The most Skink Sync transfers per second while it works in the background. Shared by all jobs and applied instantly.</div>
@@ -501,6 +511,346 @@ function confirmDelete(job) {
 }
 
 // ---------------------------------------------------------------------------
+// Connections (remote services) and locations
+// ---------------------------------------------------------------------------
+const KINDS = {
+  sftp: { label: "SFTP", desc: "Servers and NAS boxes over SSH", cls: "k-ink", port: 22 },
+  ftps: { label: "FTPS", desc: "FTP with TLS encryption", cls: "k-blue", port: 21 },
+  ftp: { label: "FTP", desc: "Classic FTP — not encrypted", cls: "k-tan", port: 21 },
+  webdav: { label: "WebDAV", desc: "Nextcloud, ownCloud, NAS WebDAV", cls: "k-purple" },
+  s3: { label: "S3", desc: "Amazon S3, Backblaze B2, Wasabi, R2, MinIO", cls: "k-red" },
+  gdrive: { label: "Google Drive", desc: "Sign in with your Google account", cls: "k-yellow", oauth: true },
+  dropbox: { label: "Dropbox", desc: "Sign in with your Dropbox account", cls: "k-blue", oauth: true },
+  onedrive: { label: "OneDrive", desc: "Personal, Work or School account", cls: "k-purple", oauth: true },
+};
+ICON.cloud = '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/></svg>';
+ICON.server = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>';
+ICON.chev = '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
+ICON.up = '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>';
+
+const conns = () => (snap && snap.connections) || [];
+const connById = (id) => conns().find((c) => c.id === id);
+const kindOf = (c) => KINDS[c && c.kind] || { label: "Remote", cls: "k-tan" };
+
+function parseLoc(s) {
+  s = String(s || "").trim();
+  if (!s.startsWith("remote://")) return { remote: false, path: s };
+  const rest = s.slice(9);
+  const i = rest.indexOf("/");
+  return { remote: true, conn: i < 0 ? rest : rest.slice(0, i), path: i < 0 ? "" : rest.slice(i + 1).replace(/^\/+|\/+$/g, "") };
+}
+const remoteLoc = (conn, path) => `remote://${conn}/${String(path || "").replace(/^\/+|\/+$/g, "")}`;
+
+/** Friendly text for a job side, e.g. "My NAS (SFTP) › backup/docs". */
+function locLabel(s) {
+  const l = parseLoc(s);
+  if (!l.remote) return l.path;
+  const c = connById(l.conn);
+  if (!c) return "Missing connection";
+  return `${c.name} (${kindOf(c).label}) › ${l.path || "top level"}`;
+}
+function connHost(c) {
+  if (KINDS[c.kind] && KINDS[c.kind].oauth) return c.options && c.options.account ? c.options.account : "Signed in";
+  if (c.kind === "s3") return `${(c.options && c.options.bucket) || "bucket"} · ${c.host || "Amazon S3"}`;
+  return c.username ? `${c.username}@${c.host}` : c.host;
+}
+
+function renderConnectionsCard() {
+  const list = conns();
+  return `
+    <div class="scard wide" id="conn-card">
+      <div class="scard-head"><i class="i-purple">${ICON.cloud}</i><h3>Connections</h3>
+        <button class="btn btn-sm" data-conn-add style="margin-left:auto">${ICON.plus} Add connection</button></div>
+      <div class="muted">Servers and cloud services Skink Sync can sync with. Passwords and sign-ins are kept in your system's secure keychain, never in Skink Sync's own files.</div>
+      ${list.length ? `<div class="conn-list">${list.map((c) => `
+        <div class="conn-row">
+          <span class="kind-badge ${kindOf(c).cls}">${esc(kindOf(c).label)}</span>
+          <div class="conn-main"><b>${esc(c.name)}</b><span class="muted">${esc(connHost(c))}</span></div>
+          <button class="btn btn-sm" data-conn-edit="${esc(c.id)}">${ICON.edit} Edit</button>
+          <button class="btn btn-sm btn-ghost" data-conn-del="${esc(c.id)}" title="Remove connection">${ICON.trash}</button>
+        </div>`).join("")}</div>`
+        : `<div class="conn-empty">No connections yet. Add an SFTP or FTP server, WebDAV, S3 storage, Google Drive, Dropbox or OneDrive — then pick it as a location when you create a job.</div>`}
+    </div>`;
+}
+
+function connField(name, label, value, opts = {}) {
+  const type = opts.type || "text";
+  return `<div class="field"><label>${label}</label><input class="input" name="${name}" type="${type}" value="${esc(value ?? "")}"
+    placeholder="${esc(opts.ph || "")}" ${opts.auto === false ? 'autocomplete="off"' : ""} spellcheck="false" />${opts.hint ? `<span class="hint">${opts.hint}</span>` : ""}</div>`;
+}
+
+function editConnection(existing, onSaved) {
+  const c = structuredClone(existing || { id: "", name: "", kind: "", host: "", port: 0, username: "", options: {} });
+  c.options = c.options || {};
+  const saved = !!existing;
+  const pwPh = saved ? "•••••••• (saved — leave empty to keep)" : "";
+
+  const fields = () => {
+    const k = c.kind;
+    const o = c.options;
+    if (!k) return "";
+    if (KINDS[k].oauth) {
+      const acc = o.account;
+      return `${connField("name", "Name", c.name, { ph: `My ${KINDS[k].label}` })}
+        <div class="oauth-box">
+          ${acc ? `<div><b>Signed in</b> as ${esc(acc)}</div>` : `<div class="muted">Your browser opens so you can sign in and allow access. Skink Sync never sees your password.</div>`}
+          <button class="btn btn-primary" data-x="oauth">${acc ? "Sign in again" : `Sign in with ${esc(KINDS[k].label)}`}</button>
+          <div id="oauth-wait" class="muted" hidden>Waiting for you to finish signing in in your browser… <button class="btn btn-sm" data-x="oauth-cancel">Cancel</button></div>
+        </div>`;
+    }
+    if (k === "s3") return `
+      ${connField("name", "Name", c.name, { ph: "e.g. Backblaze backups" })}
+      <div class="grid2">${connField("bucket", "Bucket", o.bucket, { ph: "my-backups" })}${connField("region", "Region", o.region, { ph: "us-east-1" })}</div>
+      ${connField("host", "Endpoint URL", c.host, { ph: "Leave empty for Amazon S3", hint: "e.g. https://s3.eu-central-003.backblazeb2.com, https://&lt;account&gt;.r2.cloudflarestorage.com, http://nas.local:9000" })}
+      <div class="grid2">${connField("username", "Access key ID", c.username, { auto: false })}${connField("password", "Secret access key", "", { type: "password", ph: pwPh, auto: false })}</div>
+      ${toggle("path_style", "Path-style addresses", "Needed by MinIO and many NAS or self-hosted S3 servers.", o.path_style === "1")}`;
+    if (k === "webdav") return `
+      ${connField("name", "Name", c.name, { ph: "e.g. Nextcloud" })}
+      ${connField("host", "WebDAV address", c.host, { ph: "https://cloud.example.com/remote.php/dav/files/kim/" })}
+      <div class="grid2">${connField("username", "User name", c.username, { auto: false })}${connField("password", "Password", "", { type: "password", ph: pwPh, auto: false })}</div>
+      <div class="hint">Tip: for Nextcloud use an app password (Settings → Security).</div>`;
+    const port = c.port || "";
+    return `
+      ${connField("name", "Name", c.name, { ph: k === "sftp" ? "e.g. Home NAS" : "e.g. Web host" })}
+      <div class="grid2 host-port">${connField("host", "Server", c.host, { ph: "nas.local or 192.168.1.20" })}${connField("port", "Port", port, { type: "number", ph: String(KINDS[k].port) })}</div>
+      <div class="grid2">${connField("username", "User name", c.username, { auto: false })}${connField("password", k === "sftp" ? "Password or key passphrase" : "Password", "", { type: "password", ph: pwPh, auto: false })}</div>
+      ${k === "sftp" ? connField("key_file", "Private key file (optional)", o.key_file, { ph: "C:\\Users\\you\\.ssh\\id_ed25519", hint: "Leave empty to log in with the password." }) : ""}
+      ${k === "ftps" ? toggle("implicit", "Implicit TLS", "Only for servers that use the old port-990 style. Most need this off.", o.implicit === "1") : ""}
+      ${k === "ftp" ? `<div class="form-warn">FTP sends your password and files unencrypted. Use FTPS or SFTP if the server supports it.</div>` : ""}`;
+  };
+
+  const body = () => `
+    <div id="conn-err"></div>
+    ${saved ? "" : `<div class="section"><h4>Type</h4><div class="kind-grid">${Object.entries(KINDS).map(([k, v]) => `
+      <div class="choice kind ${c.kind === k ? "sel" : ""}" data-kind="${k}"><b><span class="kind-badge ${v.cls}">${esc(v.label)}</span></b><span>${esc(v.desc)}</span></div>`).join("")}</div></div>`}
+    <div class="section" id="conn-fields">${c.kind ? fields() : `<div class="muted">Choose what you want to connect to.</div>`}</div>
+    <div id="conn-test"></div>`;
+  const foot = () => {
+    const oauth = c.kind && KINDS[c.kind].oauth;
+    return `<button class="btn" data-x="cancel">Cancel</button>
+      ${c.kind && !oauth ? `<button class="btn" data-x="test">${ICON.check} Test connection</button>` : ""}
+      ${c.kind && (!oauth || saved) ? `<button class="btn btn-primary" data-x="save">${saved ? "Save" : "Add connection"}</button>` : ""}`;
+  };
+  modal(saved ? `Edit ${kindOf(c).label} connection` : "Add a connection", body(), foot());
+  const B = $("#modal-body");
+  const redraw = () => { B.innerHTML = body(); $("#modal-foot").innerHTML = foot(); };
+
+  const read = () => {
+    const v = (n) => $(`[name="${n}"]`, B);
+    const out = structuredClone(c);
+    out.name = v("name") ? v("name").value.trim() : out.name;
+    for (const f of ["host", "username"]) if (v(f)) out[f] = v(f).value.trim();
+    if (v("port")) out.port = +v("port").value || 0;
+    for (const f of ["bucket", "region", "key_file"]) if (v(f)) out.options[f] = v(f).value.trim();
+    for (const f of ["path_style", "implicit"]) if (v(f)) out.options[f] = v(f).checked ? "1" : "";
+    const pw = v("password") ? v("password").value : "";
+    const secret = c.kind === "s3" ? { secret_key: pw } : { password: pw };
+    return { conn: out, secret };
+  };
+  const showErr = (e) => { $("#conn-err").innerHTML = `<div class="form-error">${esc(e)}</div>`; B.scrollTop = 0; };
+
+  const act = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (!x) return;
+    if (x === "cancel") { if (c.kind && KINDS[c.kind].oauth) call("cancel_cloud_sign_in"); return closeModal(); }
+    if (x === "oauth-cancel") return call("cancel_cloud_sign_in");
+    const btn = e.target.closest("button");
+    if (x === "test") {
+      const { conn, secret } = read();
+      $("#conn-test").innerHTML = `<div class="test-box muted">Connecting…</div>`;
+      btn.disabled = true;
+      try {
+        const dirs = await api.invoke("test_connection", { connection: conn, secret });
+        $("#conn-test").innerHTML = `<div class="test-box ok">${ICON.check} <b>Connected.</b> ${dirs.length ? `Folders at the top: ${esc(dirs.slice(0, 8).join(", "))}${dirs.length > 8 ? "…" : ""}` : "The top level is empty."}</div>`;
+      } catch (err) {
+        $("#conn-test").innerHTML = `<div class="test-box bad">${ICON.alert} ${esc(err)}</div>`;
+      }
+      btn.disabled = false;
+    }
+    if (x === "save") {
+      const { conn, secret } = read();
+      if (!conn.host && !KINDS[conn.kind].oauth && conn.kind !== "s3") return showErr(conn.kind === "webdav" ? "Enter the WebDAV address" : "Enter the server name");
+      if (conn.kind === "s3" && !conn.options.bucket) return showErr("Enter the bucket name");
+      btn.disabled = true;
+      try {
+        const out = await api.invoke("save_connection", { connection: conn, secret });
+        closeModal();
+        toast(saved ? "Connection saved" : `${out.name} added`);
+        if (onSaved) onSaved(out);
+      } catch (err) { showErr(err); btn.disabled = false; }
+    }
+    if (x === "oauth") {
+      const { conn } = read();
+      btn.disabled = true;
+      $("#oauth-wait").hidden = false;
+      try {
+        const out = await api.invoke("connect_cloud", { kind: conn.kind, name: conn.name || `My ${KINDS[conn.kind].label}`, id: conn.id || null });
+        closeModal();
+        toast(`${out.name} connected`);
+        if (onSaved) onSaved(out);
+      } catch (err) {
+        if ($("#oauth-wait")) $("#oauth-wait").hidden = true;
+        btn.disabled = false;
+        showErr(err);
+      }
+    }
+  };
+  $("#modal-foot").onclick = act;
+  B.onclick = (e) => {
+    if (e.target.closest("[data-x]")) return act(e);
+    const k = e.target.closest("[data-kind]");
+    if (k && !saved) {
+      Object.assign(c, read().conn);
+      c.kind = k.dataset.kind;
+      redraw();
+      const first = $('[name="host"]', B) || $('[name="name"]', B);
+      if (first) first.focus();
+    }
+  };
+}
+
+function confirmDeleteConnection(c) {
+  modal("Remove connection?", `<p>“${esc(c.name)}” and its saved password or sign-in will be removed from this computer. <b>No files are deleted</b> on the server.</p>`,
+    `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="ok" style="background:var(--red);border-color:var(--red)">Remove</button>`, true);
+  $("#modal-foot").onclick = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "cancel") closeModal();
+    if (x === "ok") {
+      try { await api.invoke("delete_connection", { id: c.id }); closeModal(); toast("Connection removed"); }
+      catch (err) { $("#modal-body").insertAdjacentHTML("afterbegin", `<div class="form-error">${esc(err)}</div>`); }
+    }
+  };
+}
+
+$("#view-settings").addEventListener("click", (e) => {
+  if (e.target.closest("[data-conn-add]")) return editConnection(null, () => renderSettings());
+  const ed = e.target.closest("[data-conn-edit]");
+  if (ed) { const c = connById(ed.dataset.connEdit); if (c) editConnection(c, () => renderSettings()); }
+  const del = e.target.closest("[data-conn-del]");
+  if (del) { const c = connById(del.dataset.connDel); if (c) confirmDeleteConnection(c); }
+});
+
+/**
+ * Location field for the job editor: a folder on this computer, or a folder on a connection
+ * picked with an inline browser. Keeps the real value in a hidden input `name`.
+ */
+function locField(side, value) {
+  return `<div class="loc" data-side="${side}">
+    <input type="hidden" name="${side}" value="${esc(value)}" />
+    <div class="loc-body"></div>
+    <div class="rbrowser" hidden></div>
+  </div>`;
+}
+
+function renderLoc(box) {
+  const input = $("input[type=hidden]", box);
+  const l = parseLoc(input.value);
+  const body = $(".loc-body", box);
+  if (l.remote) {
+    const c = connById(l.conn);
+    body.innerHTML = `<div class="loc-chip ${c ? "" : "missing"}">
+        <span class="kind-badge ${kindOf(c).cls}">${esc(kindOf(c).label)}</span>
+        <span class="loc-text" title="${esc(locLabel(input.value))}"><b>${esc(c ? c.name : "Missing connection")}</b> › ${esc(l.path || "top level")}</span>
+        <button class="btn btn-sm" data-loc="browse">Change</button>
+        <button class="btn btn-sm btn-ghost" data-loc="clear" title="Use a folder on this computer instead">${ICON.x}</button>
+      </div>`;
+  } else {
+    body.innerHTML = `<div class="row">
+        <input class="input loc-input" placeholder="Choose a folder…" value="${esc(l.path)}" />
+        <button class="btn" data-loc="pick" title="Folder on this computer">${ICON.folder}</button>
+        <button class="btn" data-loc="browse" title="Folder on a server or cloud service">${ICON.cloud}</button>
+      </div>`;
+    $(".loc-input", body).oninput = (e) => { input.value = e.target.value; };
+  }
+}
+
+async function openBrowser(box, connId, path) {
+  const rb = $(".rbrowser", box);
+  const list = conns();
+  rb.hidden = false;
+  if (!list.length) {
+    rb.innerHTML = `<div class="rb-empty">No connections yet. Add an SFTP/FTP server, WebDAV, S3, Google Drive, Dropbox or OneDrive in <b>Settings → Connections</b>, then come back here.
+      <div class="rb-foot"><button class="btn btn-sm" data-rb="close">Close</button></div></div>`;
+    return;
+  }
+  const conn = connById(connId) ? connId : list[0].id;
+  path = String(path || "").replace(/^\/+|\/+$/g, "");
+  const crumbs = path ? path.split("/") : [];
+  rb.innerHTML = `
+    <div class="rb-head">
+      <select class="input rb-conn">${list.map((c) => `<option value="${esc(c.id)}" ${c.id === conn ? "selected" : ""}>${esc(c.name)} (${esc(kindOf(c).label)})</option>`).join("")}</select>
+    </div>
+    <div class="rb-crumbs"><button class="crumb" data-rb-path="">Top</button>${crumbs.map((p, i) => `${ICON.chev}<button class="crumb" data-rb-path="${esc(crumbs.slice(0, i + 1).join("/"))}">${esc(p)}</button>`).join("")}</div>
+    <div class="rb-list"><div class="muted rb-loading">Loading…</div></div>
+    <div class="rb-foot">
+      <button class="btn btn-sm" data-rb="mkdir">${ICON.plus} New folder</button>
+      <span style="flex:1"></span>
+      <button class="btn btn-sm" data-rb="close">Cancel</button>
+      <button class="btn btn-sm btn-primary" data-rb="use">Use “${esc(crumbs[crumbs.length - 1] || "top level")}”</button>
+    </div>`;
+  rb.dataset.conn = conn;
+  rb.dataset.path = path;
+  $(".rb-conn", rb).onchange = (e) => openBrowser(box, e.target.value, "");
+  try {
+    const dirs = await api.invoke("browse_remote", { conn, path });
+    if (rb.dataset.conn !== conn || rb.dataset.path !== path) return; // navigated meanwhile
+    $(".rb-list", rb).innerHTML = (path ? `<button class="rb-item up" data-rb-path="${esc(crumbs.slice(0, -1).join("/"))}">${ICON.up} Up</button>` : "") +
+      (dirs.length ? dirs.map((d) => `<button class="rb-item" data-rb-path="${esc(path ? path + "/" + d : d)}">${ICON.folder} ${esc(d)}</button>`).join("")
+        : `<div class="muted rb-loading">No folders here.</div>`);
+  } catch (err) {
+    $(".rb-list", rb).innerHTML = `<div class="test-box bad">${ICON.alert} ${esc(err)}</div>`;
+  }
+}
+
+/** Draws the location fields in `B` and returns the click handler the caller must forward to. */
+function wireLocations(B, onPicked) {
+  B.querySelectorAll(".loc").forEach(renderLoc);
+  return async (e) => {
+    const box = e.target.closest(".loc");
+    if (!box) return;
+    const input = $("input[type=hidden]", box);
+    const a = e.target.closest("[data-loc]")?.dataset.loc;
+    if (a === "pick") {
+      const p = await call("pick_folder");
+      if (p) { input.value = p; renderLoc(box); onPicked(box.dataset.side, p); }
+      return;
+    }
+    if (a === "browse") {
+      const l = parseLoc(input.value);
+      return openBrowser(box, l.remote ? l.conn : "", l.remote ? l.path : "");
+    }
+    if (a === "clear") { input.value = ""; renderLoc(box); return; }
+    const rb = $(".rbrowser", box);
+    const go = e.target.closest("[data-rb-path]");
+    if (go) return openBrowser(box, rb.dataset.conn, go.dataset.rbPath);
+    const r = e.target.closest("[data-rb]")?.dataset.rb;
+    if (r === "close") { rb.hidden = true; rb.innerHTML = ""; }
+    if (r === "use") {
+      input.value = remoteLoc(rb.dataset.conn, rb.dataset.path);
+      rb.hidden = true; rb.innerHTML = "";
+      renderLoc(box);
+      onPicked(box.dataset.side, input.value);
+    }
+    if (r === "mkdir") {
+      $(".rb-foot", rb).innerHTML = `<input class="input rb-new" placeholder="New folder name" spellcheck="false" />
+        <button class="btn btn-sm" data-rb="mkdir-cancel">Cancel</button><button class="btn btn-sm btn-primary" data-rb="mkdir-ok">Create</button>`;
+      $(".rb-new", rb).focus();
+      $(".rb-new", rb).onkeydown = (k) => { if (k.key === "Enter") { k.preventDefault(); $("[data-rb=mkdir-ok]", rb).click(); } };
+      return;
+    }
+    if (r === "mkdir-cancel") return openBrowser(box, rb.dataset.conn, rb.dataset.path);
+    if (r === "mkdir-ok") {
+      const name = $(".rb-new", rb).value.trim();
+      if (!name) return;
+      if (/[\\/]/.test(name)) return toast("A folder name can't contain / or \\", true);
+      const p = rb.dataset.path ? `${rb.dataset.path}/${name}` : name;
+      try { await api.invoke("create_remote_dir", { conn: rb.dataset.conn, path: p }); openBrowser(box, rb.dataset.conn, p); }
+      catch (err) { toast(String(err), true); }
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Job editor
 // ---------------------------------------------------------------------------
 const DEFAULT_JOB = {
@@ -518,13 +868,11 @@ function editJob(job) {
     <div id="job-err"></div>
     <div class="section">
       <div class="field"><label>Name</label><input class="input" name="name" placeholder="e.g. Documents Backup" value="${esc(j.name)}" /></div>
-      <div class="grid2">
-        <div class="field"><label id="l-left">Left folder</label>
-          <div class="row"><input class="input" name="left" placeholder="Choose a folder…" value="${esc(j.left)}" /><button class="btn" data-pick="left">${ICON.folder}</button></div></div>
-        <div class="field"><label id="l-right">Right folder</label>
-          <div class="row"><input class="input" name="right" placeholder="Choose a folder…" value="${esc(j.right)}" /><button class="btn" data-pick="right">${ICON.folder}</button></div></div>
+      <div class="locs">
+        <div class="field"><label id="l-left">Left folder</label>${locField("left", j.left)}</div>
+        <div class="field"><label id="l-right">Right folder</label>${locField("right", j.right)}</div>
       </div>
-      <div class="hint">Any folder works: this computer, an external drive, a network share or NAS, or the local folder of a cloud drive (OneDrive, Dropbox, Google Drive, iCloud).</div>
+      <div class="hint">Pick a folder on this computer (${ICON.folder} — also external drives, network shares and cloud-drive folders) or on a server or cloud service (${ICON.cloud} — SFTP, FTP, WebDAV, S3, Google Drive, Dropbox, OneDrive).</div>
     </div>
     <div class="section">
       <h4>How files move</h4>
@@ -575,6 +923,12 @@ function editJob(job) {
     <div class="section">${toggle("enabled", "Job enabled", "Disabled jobs keep their settings but never run.", j.enabled)}</div>`;
   modal(job ? "Edit job" : "New job", body, `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="save">${job ? "Save changes" : "Create job"}</button>`);
   const B = $("#modal-body");
+  const locClick = wireLocations(B, (side, value) => {
+    const name = $('[name="name"]', B);
+    if (name.value || side !== "left") return;
+    const l = parseLoc(value);
+    name.value = (l.path || "").split(/[\\/]/).filter(Boolean).pop() || (l.remote ? (connById(l.conn) || {}).name || "" : "");
+  });
 
   const sync = () => {
     const two = j.mode === "two_way";
@@ -592,15 +946,7 @@ function editJob(job) {
       B.querySelectorAll("[data-mode]").forEach((x) => x.classList.toggle("sel", x === c));
       sync();
     }
-    const pick = e.target.closest("[data-pick]");
-    if (pick) {
-      const p = await call("pick_folder");
-      if (p) {
-        $(`[name="${pick.dataset.pick}"]`, B).value = p;
-        const name = $('[name="name"]', B);
-        if (!name.value && pick.dataset.pick === "left") name.value = p.split(/[\\/]/).filter(Boolean).pop() || "";
-      }
-    }
+    locClick(e);
   };
   B.onchange = sync;
 
@@ -947,6 +1293,10 @@ function demoBackend() {
     rate: 3_400_000,
     version: "1.0.0",
     licence: { state: "none", licensed: false, message: "Activate your free licence to start syncing.", checkout_url: "https://www.creem.io", support_email: "support@example.com", device: "Demo PC (Windows)" },
+    connections: [
+      { id: "nas", name: "Home NAS", kind: "sftp", host: "nas.local", port: 22, username: "kim", options: {} },
+      { id: "b2", name: "Backblaze backups", kind: "s3", host: "https://s3.eu-central-003.backblazeb2.com", port: 0, username: "0031a…", options: { bucket: "kim-backups", region: "eu-central-003" } },
+    ],
     activity: [
       { time: now - 60_000, job: "Photography", kind: "ok", message: "Synchronised: 14 copied (212 MB sent), 14 verified" },
       { time: now - 600_000, job: "Documents Backup", kind: "ok", message: "Integrity check: 100.0% — 4,812 of 4,812 files identical" },
@@ -956,7 +1306,7 @@ function demoBackend() {
     jobs: [
       { ...structuredClone(DEFAULT_JOB), id: "a", name: "Documents Backup", left: "C:\\Users\\Kim\\Documents", right: "D:\\Cloud\\Backups\\Documents", mode: "backup",
         status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 660_000, last_report: { files: 4812, errors: [] } } },
-      { ...structuredClone(DEFAULT_JOB), id: "b", name: "Photography", left: "C:\\Users\\Kim\\Pictures", right: "\\\\NAS\\photos", mode: "two_way",
+      { ...structuredClone(DEFAULT_JOB), id: "b", name: "Photography", left: "C:\\Users\\Kim\\Pictures", right: "remote://nas/photos", mode: "two_way",
         status: { state: "running", watching: true, conflicts: 0, last_run: now - 3_600_000, progress: { phase: "Synchronising", done: 9, total: 24, bytes_done: 140e6, bytes_total: 380e6, current: "2026/December/IMG_4821.CR3" } } },
       { ...structuredClone(DEFAULT_JOB), id: "c", name: "Client Projects", left: "C:\\Projects", right: "C:\\Users\\Kim\\OneDrive\\Projects", mode: "two_way", conflict: "ask",
         status: { state: "idle", watching: true, conflicts: 1, last_run: now - 3_600_000, next_run: now + 1_200_000, last_report: { files: 1290, errors: [] } } },
@@ -999,6 +1349,25 @@ function demoBackend() {
     restore_version: () => {},
     list_conflicts: () => [{ path: "Acme/Proposal.docx", left_size: 120_000, left_mtime: (now - 3_000_000) * 1e6, right_size: 131_000, right_mtime: (now - 2_000_000) * 1e6 }],
     resolve_conflict: () => {},
+    save_connection: ({ connection, secret }) => {
+      const c = { ...connection, id: connection.id || "c" + Date.now() };
+      const i = state.connections.findIndex((x) => x.id === c.id);
+      if (i >= 0) state.connections[i] = c; else state.connections.push(c);
+      emit();
+      return c;
+    },
+    delete_connection: ({ id }) => {
+      if (state.jobs.some((j) => [j.left, j.right].some((p) => p.startsWith(`remote://${id}/`)))) throw "This connection is used by a job. Change or remove that job first.";
+      state.connections = state.connections.filter((c) => c.id !== id); emit();
+    },
+    test_connection: ({ connection }) => new Promise((res, rej) => setTimeout(() => connection.host === "bad" ? rej("Could not reach bad:22 (connection refused)") : res(["backup", "media", "public"]), 600)),
+    browse_remote: ({ path }) => new Promise((res) => setTimeout(() => res(path ? (path.split("/").length > 2 ? [] : ["2025", "2026", "Archive"]) : ["backup", "media", "public"]), 300)),
+    create_remote_dir: () => {},
+    connect_cloud: ({ kind, name, id }) => new Promise((res) => setTimeout(() => {
+      const c = { id: id || "c" + Date.now(), name, kind, host: "", port: 0, username: "", options: { account: "kim@example.com" } };
+      state.connections.push(c); emit(); res(c);
+    }, 1200)),
+    cancel_cloud_sign_in: () => {},
   };
   return {
     invoke: async (cmd, args) => handlers[cmd](args || {}),
