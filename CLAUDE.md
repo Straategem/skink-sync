@@ -58,7 +58,8 @@ for Mac/Linux.
 | Sync engine | pure Rust: blake3, walkdir, notify 8, globset, filetime, chrono, serde |
 | HTTP (licence, WebDAV, S3, cloud APIs) | ureq 2 (blocking, rustls) |
 | Remote protocols | ssh2 (SFTP), suppaftp (FTP/FTPS, rustls), keyring (system keychain) |
-| UI | plain HTML/CSS/JS in `ui/` — no framework, no bundler, no build step |
+| UI | plain HTML/CSS/JS in `ui/` — no framework. Source is unminified; a build step obfuscates it |
+| UI build | `scripts/build-ui.mjs` (javascript-obfuscator, clean-css, html-minifier-terser) → `ui-dist/` |
 | Licensing | Creem (merchant of record, licence keys) behind a Cloudflare Worker proxy |
 | CI | GitHub Actions (`.github/workflows/release.yml`), tauri-action, Win/macOS universal/Ubuntu |
 | Repo | private GitHub `Straategem/skink-sync`, branch `main` |
@@ -70,7 +71,9 @@ skink-sync/
   CLAUDE.md                 this file
   README.md                 user/developer docs, build steps, roadmap
   assets/                   source artwork (original logo, 1024px icon source) — NOT shipped
-  ui/                       the app's interface (everything here is embedded in the exe)
+  scripts/build-ui.mjs      obfuscates ui/ into ui-dist/ (run by tauri build; `--raw` for dev)
+  ui/                       the app's interface — SOURCE (readable); served by dev + browser preview
+  ui-dist/                  generated, obfuscated copy of ui/ — THIS is what the shipped exe embeds
     index.html  styles.css  app.js
     brand.png               full logo (mark + wordmark), top bar
     brand-mark.png          mark only
@@ -148,9 +151,13 @@ lightness and control over bandwidth.
   behaviour change gets a unit test. Run `npm test` (cargo test) before committing.
 - Never risk user data: prefer versioning over deletion, refuse mass deletes, write via temp file +
   rename, verify after copy. Internal files start with `.skink` or end `.skinkpart`.
-- UI: vanilla JS, no framework or build step. All colours via CSS variables. Escape any user or
-  file-system text with `esc()` before inserting HTML. The UI must also run in a plain browser
-  with the built-in demo backend (for previews).
+- UI: vanilla JS, no framework. **Edit `ui/` only** (the readable source); never edit `ui-dist/`,
+  which is generated. All colours via CSS variables. Escape any user or file-system text with
+  `esc()` before inserting HTML. The UI must also run in a plain browser with the built-in demo
+  backend (for previews), so give every new Tauri command a demo stub in app.js.
+- Obfuscation safety: identifiers are mangled but **object keys, globals and string *values* are
+  preserved**, so Tauri command names and JSON field names still match Rust. Don't rely on JS
+  function names at runtime, and keep inline `onclick`/global hooks out of index.html.
 - Keep the binary small: think twice before adding a crate; no large assets in `ui/`.
 - Windows builds: use a short `CARGO_TARGET_DIR` (paths over 260 chars break linking).
 - Commits: clear imperative summary, body explaining why. Secrets never go in the repo.
@@ -168,6 +175,18 @@ lightness and control over bandwidth.
   can't be reached the last good check is honoured for **7 days**, then syncing stops until a check
   succeeds. Revoked/expired/disabled keys stop syncing immediately.
 - **Report Bug / Support** open the user's email app (mailto) to the support address.
+- **Privacy:** no telemetry or analytics of any kind; the app only contacts the licence proxy and the
+  servers/cloud the user configures. File names and contents never leave the computer. Secrets live
+  only in the system keychain. Settings → Privacy & security offers two wipes, both backed by Rust
+  commands (`forget_logins`, `erase_all_data`): **Forget all connection logins** (removes every
+  keychain secret + connection; remote jobs are disabled, local jobs keep running) and **Erase all
+  Skink Sync data** (config, jobs, licence, state + all secrets, then the app quits to restart clean;
+  the user's files and `.skink-versions` are never touched).
+- **Anti-reverse-engineering:** release binary is stripped + LTO (no `panic=abort` on purpose — it
+  would turn a worker panic into a full crash of the background app). The embedded UI ships obfuscated
+  (`ui-dist/`), and the licence-proxy URL is XOR-obfuscated by `build.rs` so it isn't plain text in
+  the binary. These raise the bar for casual inspection; nothing client-side is unbreakable, and the
+  real protection (the Creem key, licence validation) stays server-side.
 - **Version label:** "v1.0 BETA".
 - **Placeholders still to fill** (build-time env vars or constants in `src-tauri/src/licence.rs`):
   `SKINK_LICENCE_API` (proxy URL), `SKINK_CHECKOUT_URL` (Creem checkout link for the free product),

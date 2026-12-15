@@ -557,3 +557,15 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .rb-head { display: flex; gap: 8px; align-items: center; }
 .rb-head .rb-conn { flex: 1; }
 .rb-head [data-rb="services"] svg { transform: rotate(180deg); width: 12px; height: 12px; }
+
+/* ---------- Privacy & security card ---------- */
+.i-green { background: var(--green); }
+.priv-list { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.priv-list li { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; color: var(--ink-2); line-height: 1.45; }
+.priv-list li svg { width: 16px; height: 16px; flex: none; margin-top: 1px; color: var(--green); }
+.priv-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+.btn-danger { background: var(--red); border-color: var(--red); color: #fff; }
+.btn-danger:hover { background: #d93409; border-color: #d93409; box-shadow: 3px 3px 0 var(--ink); }
+.btn-danger[disabled] { opacity: .5; cursor: not-allowed; box-shadow: none; }
+.erase-confirm { display: flex; gap: 9px; align-items: center; margin-top: 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.erase-confirm input { width: 17px; height: 17px; accent-color: var(--red); }

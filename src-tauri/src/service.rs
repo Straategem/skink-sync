@@ -475,6 +475,53 @@ impl Service {
         Ok(())
     }
 
+    /// Forget every saved connection and wipe its login (password, key or OAuth token) from the
+    /// system keychain. Jobs that used a remote connection are disabled — not deleted, so the setup
+    /// survives — and their watchers stopped. Local-only jobs keep running. Returns how many
+    /// connections were forgotten.
+    pub fn forget_logins(self: &Arc<Self>) -> Result<usize, String> {
+        let mut cfg = self.config.lock().unwrap();
+        let ids: Vec<String> = cfg.connections.iter().map(|c| c.id.clone()).collect();
+        for j in cfg.jobs.iter_mut() {
+            let remote = [&j.left, &j.right]
+                .iter()
+                .any(|p| matches!(Location::parse(p), Location::Remote { .. }));
+            if remote {
+                j.enabled = false;
+            }
+        }
+        cfg.connections.clear();
+        self.save_config(&cfg)?;
+        let jobs = cfg.jobs.clone();
+        drop(cfg);
+        for id in &ids {
+            secrets::remove(id);
+        }
+        for j in &jobs {
+            self.refresh_watcher(j);
+        }
+        self.touch();
+        Ok(ids.len())
+    }
+
+    /// Erase everything Skink Sync has stored on this computer: all connection logins (keychain),
+    /// the configuration (jobs, connections, settings), the licence, and per-job sync state. The
+    /// user's actual files and any kept versions beside them are left untouched. The caller should
+    /// quit the app straight after so it restarts from a clean first-run state.
+    pub fn erase_all_data(self: &Arc<Self>) -> Result<(), String> {
+        let ids: Vec<String> = self.config.lock().unwrap().connections.iter().map(|c| c.id.clone()).collect();
+        for id in &ids {
+            secrets::remove(id);
+        }
+        self.watchers.lock().unwrap().clear();
+        let _ = fs::remove_file(&self.config_path);
+        if let Some(dir) = self.config_path.parent() {
+            let _ = fs::remove_file(dir.join("licence.json"));
+        }
+        let _ = fs::remove_dir_all(&self.state_dir);
+        Ok(())
+    }
+
     /// Try a (possibly unsaved) connection: log in and list its top level.
     pub fn test_connection(&self, c: &Connection, secret: Option<Secret>) -> Result<Vec<String>, String> {
         let draft_id = format!("test-{}", new_id());

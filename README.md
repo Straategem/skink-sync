@@ -63,7 +63,9 @@ src-tauri/src/
     scan.rs filters.rs state.rs versions.rs verify.rs config.rs util.rs
   service.rs         queue, worker, watchers, scheduler, status
   main.rs            Tauri shell: tray, window, commands
-ui/                  HTML/CSS/JS interface (no framework, no build step)
+ui/                  HTML/CSS/JS interface (readable source — edit this)
+ui-dist/             generated, obfuscated UI embedded in the shipped build (do not edit)
+scripts/build-ui.mjs obfuscates ui/ → ui-dist/ (run automatically by `npm run build`)
 ```
 
 ## Build
@@ -82,6 +84,8 @@ npm run build       # installers in src-tauri/target/release/bundle/
 `npm run build` produces `.msi`/`.exe` on Windows, `.dmg`/`.app` on macOS and
 `.deb`/`.rpm`/`.AppImage` on Linux. Each OS builds its own installers; the included GitHub
 Actions workflow (`.github/workflows/release.yml`) builds all three when you push a `v*` tag.
+It runs `scripts/build-ui.mjs` first (via Tauri's `beforeBuildCommand`) to obfuscate the UI into
+`ui-dist/`, which is what gets embedded — so `npm install` must have run so the obfuscator is present.
 
 > Windows note: keep the project in a short path (e.g. `C:\dev\skink-sync`); the MSVC linker
 > fails on paths longer than 260 characters.
@@ -121,6 +125,21 @@ a $0 product and receive a key by email. The app blocks syncing until a key is a
   `~/Library/Application Support/app.skinksync.desktop`, `~/.config/app.skinksync.desktop`).
 - Previous versions: `.skink-versions/` inside each synchronised folder.
 - Partial transfers: hidden `.<name>.skinkpart` files next to the destination.
+- Connection logins (passwords, keys, cloud tokens): the system keychain only — Windows Credential
+  Manager, macOS Keychain, Linux Secret Service. Never in Skink Sync's own files.
+
+## Privacy & security
+
+- **No telemetry, no analytics.** Skink Sync only contacts the servers and cloud services you set up,
+  plus a licence check about once a day. Your file names and contents never leave your computer.
+- **Logins stay in the system keychain**, not in config files.
+- **Two wipes** in Settings → Privacy & security: *Forget all connection logins* clears every saved
+  secret (remote jobs pause, local jobs keep running); *Erase all Skink Sync data* removes config,
+  jobs, licence, state and all secrets, then restarts clean. Neither touches your actual files or the
+  `.skink-versions` kept beside them.
+- **Hardening:** the release binary is stripped, the embedded UI is obfuscated, and the licence
+  endpoint is not stored as plain text. This deters casual inspection — it is not unbreakable, which
+  is why licence validation and the Creem key live on the server, never in the app.
 
 ## Roadmap
 

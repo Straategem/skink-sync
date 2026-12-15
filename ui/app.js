@@ -21,6 +21,7 @@ const ICON = {
   more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
   edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
   shield: '<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
   history: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>',
   alert: '<svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
@@ -356,6 +357,18 @@ function renderSettings() {
       <div class="scard-head"><i class="i-yellow">${ICON.power}</i><h3>Startup</h3></div>
       ${toggle("launch_at_login", "Launch at login", "Start automatically when you sign in.", s.launch_at_login)}
       ${toggle("start_minimized", "Start in the background", "Start without opening this window.", s.start_minimized)}
+    </div>
+    <div class="scard wide">
+      <div class="scard-head"><i class="i-green">${ICON.shield}</i><h3>Privacy &amp; security</h3></div>
+      <div class="muted">Your files and logins stay on your computer. Skink Sync has <b>no analytics and no tracking</b>, and never sends your file names or contents anywhere. The only things it contacts are the servers and cloud services you set up, and a licence check about once a day.</div>
+      <ul class="priv-list">
+        <li>${ICON.lock} Connection passwords, keys and sign-ins are kept only in the <b>system keychain</b> (Windows Credential Manager / macOS Keychain / Linux Secret Service) — never in Skink Sync's own files.</li>
+        <li>${ICON.check} Copies are checked with BLAKE3; nothing about your files leaves this computer to do it.</li>
+      </ul>
+      <div class="priv-actions">
+        <button class="btn" data-priv="logins">${ICON.lock} Forget all connection logins</button>
+        <button class="btn btn-danger" data-priv="erase">${ICON.trash} Erase all Skink Sync data…</button>
+      </div>
     </div>
     <div class="scard">
       <div class="scard-head"><i class="i-tan">${ICON.info}</i><h3>About</h3></div>
@@ -763,7 +776,45 @@ $("#view-settings").addEventListener("click", (e) => {
   if (ed) { const c = connById(ed.dataset.connEdit); if (c) editConnection(c, () => renderSettings()); }
   const del = e.target.closest("[data-conn-del]");
   if (del) { const c = connById(del.dataset.connDel); if (c) confirmDeleteConnection(c); }
+  const priv = e.target.closest("[data-priv]")?.dataset.priv;
+  if (priv === "logins") confirmForgetLogins();
+  if (priv === "erase") confirmEraseData();
 });
+
+function confirmForgetLogins() {
+  const n = conns().length;
+  modal("Forget all connection logins?",
+    `<p>Every saved password, key and cloud sign-in is removed from the system keychain${n ? ` (${n} connection${n === 1 ? "" : "s"})` : ""}.</p>
+     <p><b>No files are deleted</b>, on this computer or on any server. Jobs that use a server or cloud service are turned off until you reconnect; jobs between local folders keep running.</p>`,
+    `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-danger" data-x="ok">${ICON.lock} Forget logins</button>`, true);
+  $("#modal-foot").onclick = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "cancel") return closeModal();
+    if (x === "ok") {
+      try { const got = await api.invoke("forget_logins"); closeModal(); toast(got ? `Forgot ${got} login${got === 1 ? "" : "s"}` : "No saved logins"); renderSettings(); }
+      catch (err) { $("#modal-body").insertAdjacentHTML("afterbegin", `<div class="form-error">${esc(err)}</div>`); }
+    }
+  };
+}
+
+function confirmEraseData() {
+  modal("Erase all Skink Sync data?",
+    `<p>This removes <b>everything Skink Sync keeps on this computer</b>: all connection logins, every job and setting, and your licence.</p>
+     <p>Your actual files and any kept versions beside them are <b>not touched</b>. Skink Sync will close and start fresh, as if newly installed — you'll need to activate your licence again.</p>
+     <label class="erase-confirm"><input type="checkbox" id="erase-ack" /> I understand this can't be undone.</label>`,
+    `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-danger" data-x="ok" disabled>${ICON.trash} Erase everything</button>`, true);
+  const okBtn = () => $('[data-x="ok"]', $("#modal-foot"));
+  $("#modal-body").onchange = (e) => { if (e.target.id === "erase-ack") okBtn().disabled = !e.target.checked; };
+  $("#modal-foot").onclick = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "cancel") return closeModal();
+    if (x === "ok") {
+      e.target.disabled = true;
+      $("#modal-body").innerHTML = `<div class="center"><div class="spinner"></div><div class="muted">Erasing and closing…</div></div>`;
+      try { await api.invoke("erase_all_data"); } catch (err) { toast(String(err), true); }
+    }
+  };
+}
 
 /**
  * Location field for the job editor: a folder on this computer, or a folder on a connection
@@ -1427,6 +1478,8 @@ function demoBackend() {
       state.connections.push(c); emit(); res(c);
     }, 1200)),
     cancel_cloud_sign_in: () => {},
+    forget_logins: () => { const n = state.connections.length; state.jobs.forEach((j) => { if ([j.left, j.right].some((p) => p.startsWith("remote://"))) j.enabled = false; }); state.connections = []; emit(); return n; },
+    erase_all_data: () => { toast("(Demo) would erase all data and restart"); },
   };
   return {
     invoke: async (cmd, args) => handlers[cmd](args || {}),

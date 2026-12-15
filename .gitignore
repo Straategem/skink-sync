@@ -2,6 +2,7 @@ node_modules/
 src-tauri/target/
 src-tauri/gen/
 dist/
+ui-dist/
 
 # Synology Drive sync artefacts
 @eaDir/

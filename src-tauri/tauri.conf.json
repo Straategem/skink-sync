@@ -4,7 +4,9 @@
   "version": "1.0.0",
   "identifier": "app.skinksync.desktop",
   "build": {
-    "frontendDist": "../ui"
+    "frontendDist": "../ui-dist",
+    "beforeBuildCommand": "node scripts/build-ui.mjs",
+    "beforeDevCommand": "node scripts/build-ui.mjs --raw"
   },
   "app": {
     "withGlobalTauri": true,

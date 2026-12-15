@@ -17,12 +17,16 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Base URL of the licence proxy. Override at build time with `SKINK_LICENCE_API`, or at run time
-/// with the `SKINK_LICENCE_API` environment variable (useful for testing).
-const DEFAULT_API: &str = match option_env!("SKINK_LICENCE_API") {
-    Some(v) => v,
-    None => "https://skink-sync-licence.REPLACE-ME.workers.dev",
-};
+/// The licence-proxy base URL, XOR-obfuscated by `build.rs` so it is not plain text in the binary.
+mod endpoints {
+    include!(concat!(env!("OUT_DIR"), "/endpoints.rs"));
+}
+
+/// Decode the obfuscated licence-proxy base URL baked in at build time (`SKINK_LICENCE_API`).
+fn default_api() -> String {
+    String::from_utf8(endpoints::API_ENC.iter().map(|b| b ^ endpoints::OBF_KEY).collect())
+        .unwrap_or_default()
+}
 /// Creem checkout link for the free product, where people sign up.
 pub const CHECKOUT_URL: &str = match option_env!("SKINK_CHECKOUT_URL") {
     Some(v) => v,
@@ -79,7 +83,7 @@ fn now_ms() -> i64 {
 }
 
 fn api_base() -> String {
-    std::env::var("SKINK_LICENCE_API").unwrap_or_else(|_| DEFAULT_API.to_string()).trim_end_matches('/').to_string()
+    std::env::var("SKINK_LICENCE_API").unwrap_or_else(|_| default_api()).trim_end_matches('/').to_string()
 }
 
 pub fn device_name() -> String {

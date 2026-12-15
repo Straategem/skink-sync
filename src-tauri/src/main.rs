@@ -152,6 +152,22 @@ fn delete_connection(s: State<AppState>, id: String) -> R<()> {
 }
 
 #[tauri::command]
+fn forget_logins(s: State<AppState>) -> R<usize> {
+    s.0.forget_logins()
+}
+
+#[tauri::command]
+fn erase_all_data(app: AppHandle, s: State<AppState>) -> R<()> {
+    s.0.erase_all_data()?;
+    // Let the UI show its confirmation, then quit so the app restarts from a clean first run.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        app.exit(0);
+    });
+    Ok(())
+}
+
+#[tauri::command]
 async fn test_connection(s: State<'_, AppState>, connection: engine::store::Connection, secret: Option<engine::store::Secret>) -> R<Vec<String>> {
     let svc = s.0.clone();
     blocking(move || svc.test_connection(&connection, secret)).await
@@ -314,6 +330,8 @@ fn main() {
             pick_folder,
             save_connection,
             delete_connection,
+            forget_logins,
+            erase_all_data,
             test_connection,
             browse_remote,
             create_remote_dir,
