@@ -1,0 +1,827 @@
+"use strict";
+
+// ---------------------------------------------------------------------------
+// Backend bridge. Inside the app this is Tauri; opened in a plain browser it
+// falls back to a small demo backend so the UI can be previewed.
+// ---------------------------------------------------------------------------
+const T = window.__TAURI__;
+let api = null; // assigned at boot (bottom of file)
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+const ICON = {
+  folder: '<svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
+  two: '<svg viewBox="0 0 24 24"><path d="M7 7h13l-4-4M17 17H4l4 4"/></svg>',
+  one: '<svg viewBox="0 0 24 24"><path d="M4 12h15M14 6l6 6-6 6"/></svg>',
+  backup: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>',
+  mirror: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="16" rx="2"/></svg>',
+  sync: '<svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  more: '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>',
+  edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  shield: '<svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4"/></svg>',
+  history: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>',
+  alert: '<svg viewBox="0 0 24 24"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
+  power: '<svg viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>',
+  eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
+  x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  gauge: '<svg viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></svg>',
+};
+
+const MODES = {
+  two_way: { label: "Two-way sync", short: "Two-way", icon: "two", cls: "", desc: "Both folders are equal. Changes and deletions travel both ways." },
+  backup: { label: "Backup", short: "Backup", icon: "backup", cls: "backup", desc: "One way to the destination. Files deleted at the source are kept." },
+  mirror: { label: "Mirror", short: "Mirror", icon: "mirror", cls: "mirror", desc: "One way. The destination becomes an exact copy, deletions included." },
+};
+const CONFLICTS = {
+  keep_both: "Keep both (newer keeps the name)",
+  prefer_newer: "Newer file wins",
+  prefer_left: "Left / source wins",
+  prefer_right: "Right / destination wins",
+  ask: "Ask me",
+};
+// Bandwidth stops in KB/s; 0 = unlimited.
+const BW_STOPS = [128, 256, 512, 1024, 2048, 5120, 10240, 25600, 51200, 102400, 0];
+
+let snap = null;
+let view = "jobs";
+let menuFor = null;
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+function bytes(b) {
+  if (!b) return "0 B";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return `${b.toFixed(i && b < 10 ? 1 : 0)} ${u[i]}`;
+}
+function bw(kbps) {
+  if (!kbps) return "Unlimited";
+  return kbps >= 1024 ? `${+(kbps / 1024).toFixed(1)} MB/s` : `${kbps} KB/s`;
+}
+function ago(ms) {
+  if (!ms) return "never";
+  const s = Math.round((Date.now() - ms) / 1000);
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  return new Date(ms).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+}
+function until(ms) {
+  const s = Math.round((ms - Date.now()) / 1000);
+  if (s <= 30) return "soon";
+  if (s < 3600) return `in ${Math.round(s / 60)} min`;
+  if (s < 86400) return `in ${Math.round(s / 3600)} h`;
+  return new Date(ms).toLocaleString(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+function clock(ms) {
+  return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function toast(msg, err = false) {
+  const t = document.createElement("div");
+  t.className = "toast" + (err ? " err" : "");
+  t.textContent = msg;
+  $("#toasts").append(t);
+  setTimeout(() => t.remove(), err ? 6000 : 2600);
+}
+
+async function call(cmd, args) {
+  try {
+    return await api.invoke(cmd, args);
+  } catch (e) {
+    toast(String(e), true);
+    throw e;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+function render() {
+  if (!snap) return;
+  renderNav();
+  if (view === "jobs") renderJobs();
+  if (view === "activity") renderActivity();
+}
+
+function overall() {
+  const s = snap.settings;
+  const running = snap.running && snap.jobs.find((j) => j.id === snap.running);
+  const errors = snap.jobs.filter((j) => j.status.state === "error").length;
+  const conflicts = snap.jobs.reduce((n, j) => n + (j.status.conflicts || 0), 0);
+  const enabled = snap.jobs.filter((j) => j.enabled);
+  const healthy = enabled.filter((j) => j.status.state !== "error" && !j.status.conflicts && j.status.last_report && !(j.status.last_report.errors || []).length).length;
+  return { s, running, errors, conflicts, enabled, healthy, health: enabled.length ? Math.round((healthy / enabled.length) * 100) : 100 };
+}
+
+function renderNav() {
+  const o = overall();
+  $("#g-pause").innerHTML = o.s.paused ? `${ICON.play} Resume syncing` : `${ICON.pause} Pause`;
+  const badge = $("#nav-jobs-badge");
+  badge.hidden = !(o.errors + o.conflicts);
+  badge.textContent = o.errors + o.conflicts;
+}
+
+function heroCopy(o) {
+  if (!snap.jobs.length) return ["Get started", "Your files,<br>always in sync.", "Pair two folders and Skink Sync keeps them identical in the background — checked, versioned and gentle on your connection."];
+  if (o.s.paused) return ["Paused", "Syncing is<br>taking a nap.", "Nothing is transferred until you resume. Changes made meanwhile are picked up as soon as you do."];
+  if (o.errors) return [`${o.errors} job${o.errors > 1 ? "s" : ""} need attention`, "A few files<br>need you.", "Something stopped a job from finishing. Open it below to see what happened."];
+  if (o.running) return [`Syncing ${esc(o.running.name)}`, "Files moving,<br>quietly.", "Skink Sync is working in the background. Carry on — it stays within your bandwidth limit."];
+  if (o.conflicts) return [`${o.conflicts} conflict${o.conflicts > 1 ? "s" : ""} to review`, "Almost<br>in sync.", "Some files changed on both sides. Pick which version to keep and you're done."];
+  return ["All up to date", "Your files—<br>finally in sync.", "Every job is up to date and every copy is checksum-verified. Skink Sync keeps watching in the background."];
+}
+
+function heroArt(o) {
+  const jobs = snap.jobs;
+  const files = jobs.reduce((n, j) => n + ((j.status.last_report && j.status.last_report.files) || 0), 0);
+  const live = jobs.filter((j) => j.enabled && j.status.watching).length;
+  const verified = jobs.filter((j) => j.verify).length;
+  const vPct = jobs.length ? Math.round((verified / jobs.length) * 100) : 0;
+  const limit = o.s.bandwidth_kbps * 1024;
+  const ratePct = limit ? Math.min(100, (snap.rate / limit) * 100) : snap.rate ? 60 : 0;
+  const bars = Array.from({ length: Math.max(8, jobs.length) }, (_, i) => {
+    const j = jobs[i];
+    const h = j ? (j.enabled ? 55 + ((i * 37) % 45) : 30) : 30;
+    return `<i class="${j && j.enabled ? "" : "off"}" style="height:${h}%"></i>`;
+  }).join("");
+  const C = 2 * Math.PI * 38;
+  return `
+    <div class="hero-art">
+      <div class="shape s-purple"></div><div class="shape s-yellow"></div><div class="shape s-blue"></div>
+      <div class="ring-float" title="Jobs fully in sync">
+        <svg viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="38"/><circle class="fg" cx="42" cy="42" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - o.health / 100)}"/></svg>
+        <b>${o.health}%</b><small>in sync</small>
+      </div>
+      <div class="overview">
+        <div class="overview-head"><img class="brand-logo" src="brand-mark.png" alt="" /> Skink Sync Overview
+          <span class="live"><span class="dot ${o.running ? "run" : o.s.paused ? "off" : "ok"}"></span>${o.running ? "Syncing" : o.s.paused ? "Paused" : "Watching"}</span></div>
+        <div class="tiles">
+          <div class="tile">
+            <div class="tile-top"><div><b>Jobs</b><span>${live} monitored live</span></div><div class="tile-ic purple">${ICON.two}</div></div>
+            <div class="bars">${bars}</div>
+            <div class="tile-num purple">${o.enabled.length}<small>active</small></div>
+          </div>
+          <div class="tile">
+            <div class="tile-top"><div><b>Transfer</b><span>Limit ${bw(o.s.bandwidth_kbps)}</span></div><div class="tile-ic blue">${ICON.gauge}</div></div>
+            <div class="meter"><div style="width:${ratePct.toFixed(0)}%;background:var(--blue)"></div></div>
+            <div class="tile-num blue">${snap.rate ? bytes(snap.rate) + "/s" : "Idle"}</div>
+          </div>
+          <div class="tile">
+            <div class="tile-top"><div><b>Files</b><span>Kept in sync</span></div><div class="tile-ic tan">${ICON.folder}</div></div>
+            <div class="tile-num">${files.toLocaleString()}</div>
+            <div class="hint">across ${jobs.length} job${jobs.length === 1 ? "" : "s"}</div>
+          </div>
+          <div class="tile">
+            <div class="tile-top"><div><b>Integrity</b><span>Checksum-verified</span></div><div class="tile-ic yellow">${ICON.shield}</div></div>
+            <div class="meter"><div style="width:${vPct}%;background:var(--yellow)"></div></div>
+            <div class="tile-num yellow">${vPct}%<small>${verified} of ${jobs.length} jobs</small></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+function statusLine(j) {
+  const st = j.status, r = st.last_report;
+  if (!j.enabled) return { cls: "", dot: "off", html: "Disabled" };
+  if (st.state === "running" && st.progress) {
+    const p = st.progress;
+    if (p.phase === "Analysing" || p.phase === "Comparing")
+      return { cls: "", dot: "run", html: `<b>${p.phase}</b> · ${p.done.toLocaleString()} files checked` };
+    if (p.phase === "Verifying")
+      return { cls: "", dot: "run", html: `<b>Verifying</b> · ${p.done} of ${p.total}` };
+    const cur = p.current ? ` · ${esc(p.current.split("/").pop())}` : "";
+    return { cls: "", dot: "run", html: `<b>Syncing</b> ${p.done} of ${p.total} · ${bytes(p.bytes_done)} of ${bytes(p.bytes_total)}${cur}` };
+  }
+  if (st.progress && st.progress.phase === "Verifying")
+    return { cls: "", dot: "run", html: `<b>Verifying integrity</b> · ${st.progress.done} of ${st.progress.total}` };
+  if (st.state === "queued") return { cls: "", dot: "run", html: snap.settings.paused ? "Waiting — syncing is paused" : "<b>Queued</b>" };
+  if (st.state === "error") return { cls: "err", dot: "err", html: esc(st.error) };
+  if (!r) return { cls: "", dot: "off", html: "Not synchronised yet" };
+  if (r.errors && r.errors.length) return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} with ${r.errors.length} problem(s): ${esc(r.errors[0])}` };
+  return { cls: "", dot: st.conflicts ? "warn" : "ok", html: `<b>Up to date</b> · synced ${ago(st.last_run)} · ${r.files.toLocaleString()} files` };
+}
+
+function renderJobs() {
+  const o = overall();
+  const [pill, title, lead] = heroCopy(o);
+  const el = $("#view-jobs");
+  const cta = snap.jobs.length
+    ? `<button class="btn btn-primary btn-lg" data-act="runall">Sync everything now ${ICON.one}</button>`
+    : `<button class="btn btn-primary btn-lg" data-act="new">Create your first job ${ICON.one}</button>`;
+  el.innerHTML = `
+    <section class="hero">
+      <div>
+        <span class="pill-new">${ICON.sync} ${pill}</span>
+        <h1>${title}</h1>
+        <p class="lead">${lead}</p>
+        <div class="hero-cta">${cta}
+          <button class="link-under" data-act="bandwidth">${ICON.gauge} Bandwidth: ${bw(o.s.bandwidth_kbps)}</button></div>
+      </div>
+      ${heroArt(o)}
+    </section>
+    ${snap.jobs.length ? `<div class="section-head"><div><h2>Your jobs</h2><p>Folders Skink Sync keeps in step for you.</p></div></div>` : ""}
+    <div class="jobs">${snap.jobs.map(jobCard).join("")}
+      <button class="add-tile" data-act="new"><span class="plus">${ICON.plus}</span>Add a job<small>Documents, photos, a NAS, a cloud-drive folder…</small></button>
+    </div>`;
+}
+
+function jobCard(j) {
+  const m = MODES[j.mode] || MODES.two_way;
+  const st = j.status;
+  const line = statusLine(j);
+  const running = st.state === "running";
+  const p = st.progress;
+  let bar = "";
+  if (running && p) {
+    const pct = p.bytes_total ? (p.bytes_done / p.bytes_total) * 100 : p.total ? (p.done / p.total) * 100 : null;
+    bar = pct == null ? `<div class="progress indet"><div></div></div>` : `<div class="progress"><div style="width:${Math.min(100, pct).toFixed(1)}%"></div></div>`;
+  } else if (p && p.phase === "Verifying") {
+    bar = `<div class="progress"><div style="width:${p.total ? ((p.done / p.total) * 100).toFixed(1) : 0}%"></div></div>`;
+  }
+  const badges = [];
+  if (j.enabled && st.watching) badges.push(`<span class="badge" title="Real-time monitoring">${ICON.eye} Live</span>`);
+  if (j.enabled && st.next_run && !running) badges.push(`<span class="badge" title="Next scheduled check">${ICON.clock} ${until(st.next_run)}</span>`);
+  if (j.verify) badges.push(`<span class="badge ok" title="Every copy is checked with BLAKE3 checksums">${ICON.shield} Verified</span>`);
+  if (st.conflicts) badges.push(`<span class="badge warn" data-act="conflicts" data-id="${j.id}">${ICON.alert} ${st.conflicts} conflict${st.conflicts > 1 ? "s" : ""}</span>`);
+  const action = running || st.state === "queued"
+    ? `<button class="btn btn-sm" data-act="stop" data-id="${j.id}">${ICON.stop} Stop</button>`
+    : `<button class="btn btn-sm btn-dark" data-act="run" data-id="${j.id}" ${j.enabled ? "" : "disabled"}>${ICON.sync} Sync now</button>`;
+  const two = j.mode === "two_way";
+  return `
+  <div class="job m-${j.mode} ${j.enabled ? "" : "disabled"}">
+    <div class="job-top">
+      <div class="job-icon">${ICON[m.icon]}</div>
+      <div class="job-title"><h3>${esc(j.name)}</h3><span>${m.label}</span></div>
+      <button class="icon-btn" data-act="menu" data-id="${j.id}" aria-label="More">${ICON.more}</button>
+    </div>
+    <div class="job-body">
+      <div class="route ${two ? "two" : "one"}">
+        <div class="path" data-act="open" data-path="${esc(j.left)}" title="${esc(j.left)}">${ICON.folder}<span class="lbl">${two ? "Left" : "From"}</span><span class="p">&lrm;${esc(j.left)}&lrm;</span></div>
+        <div class="path" data-act="open" data-path="${esc(j.right)}" title="${esc(j.right)}">${ICON.folder}<span class="lbl">${two ? "Right" : "To"}</span><span class="p">&lrm;${esc(j.right)}&lrm;</span></div>
+        <div class="arrow">${two ? ICON.two : ICON.one}</div>
+      </div>
+      <div class="job-status ${line.cls}"><span class="dot ${line.dot}"></span><span class="txt">${line.html}</span></div>
+      ${bar}
+      <div class="job-foot"><div class="meta">${badges.join("")}</div>${action}</div>
+    </div>
+  </div>`;
+}
+
+function pageHead(title, sub) {
+  return `<div class="page-head"><h1>${title}</h1><p>${sub}</p></div>`;
+}
+
+function renderActivity() {
+  const el = $("#view-activity");
+  const head = pageHead("Activity", "Synchronisations, integrity checks and anything that needs you.");
+  if (!snap.activity.length) {
+    el.innerHTML = head + `<div class="empty"><h2>Nothing yet</h2><p>As soon as Skink Sync does something, it shows up here.</p></div>`;
+    return;
+  }
+  const icon = { ok: ICON.check, info: ICON.info, warn: ICON.alert, error: ICON.x };
+  el.innerHTML = head + `<div class="activity">${snap.activity
+    .map((a) => `
+      <div class="act">
+        <div class="ic ${a.kind}">${icon[a.kind] || ICON.info}</div>
+        <div class="body">${a.job ? `<b>${esc(a.job)}</b> — ` : ""}${esc(a.message)}</div>
+        <div class="when" title="${new Date(a.time).toLocaleString()}">${clock(a.time)}</div>
+      </div>`)
+    .join("")}</div>`;
+}
+
+function renderSettings() {
+  const s = snap.settings;
+  const idx = Math.max(0, BW_STOPS.indexOf(s.bandwidth_kbps));
+  const custom = !BW_STOPS.includes(s.bandwidth_kbps);
+  const presets = [[512, "Light"], [5120, "Balanced"], [25600, "Fast"], [0, "Unlimited"]];
+  $("#view-settings").innerHTML = pageHead("Settings", "Bandwidth, performance and how Skink Sync starts and closes.") + `
+  <div class="settings">
+    <div class="scard wide">
+      <div class="scard-head"><i class="i-blue">${ICON.gauge}</i><h3>Background bandwidth</h3></div>
+      <div class="muted">The most Skink Sync transfers per second while it works in the background. Shared by all jobs and applied instantly.</div>
+      <div class="bw-value"><b id="bw-label">${bw(s.bandwidth_kbps)}</b><span class="muted" id="bw-mbit">${s.bandwidth_kbps ? `≈ ${((s.bandwidth_kbps * 8) / 1024).toFixed(1)} Mbit/s` : "Use the full connection"}</span></div>
+      <input type="range" id="bw-range" min="0" max="${BW_STOPS.length - 1}" step="1" value="${custom ? BW_STOPS.length - 1 : idx}" />
+      <div class="ticks">${[[0, "128 KB/s"], [3, "1 MB/s"], [6, "10 MB/s"], [10, "Unlimited"]]
+        .map(([i, t]) => `<span style="left:${(i / (BW_STOPS.length - 1)) * 100}%">${t}</span>`).join("")}</div>
+      <div class="chips">
+        ${presets.map(([v, n]) => `<button class="chip ${s.bandwidth_kbps === v ? "sel" : ""}" data-bw="${v}">${v ? `${n} · ${bw(v)}` : n}</button>`).join("")}
+        <span class="row" style="margin-left:auto;gap:6px">
+          <input class="input" id="bw-custom" type="number" min="0" step="64" style="width:110px;height:36px" placeholder="KB/s" value="${custom ? s.bandwidth_kbps : ""}" />
+          <span class="hint">KB/s custom</span>
+        </span>
+      </div>
+    </div>
+    <div class="scard">
+      <div class="scard-head"><i class="i-purple">${ICON.two}</i><h3>Parallel transfers</h3></div>
+      <div class="toggle-row"><div class="t"><span>Files copied at the same time. Lower is gentler on slow disks and networks.</span></div>
+        <div class="stepper"><button data-par="-1">−</button><span id="par">${s.parallel}</span><button data-par="1">+</button></div></div>
+    </div>
+    <div class="scard">
+      <div class="scard-head"><i class="i-red">${ICON.x}</i><h3>Close button</h3></div>
+      <div class="toggle-row"><div class="t"><span>What the window's ✕ does. Syncing keeps running either way.</span></div></div>
+      <div class="seg" id="close-seg">
+        <button data-close="minimize" class="${s.close_action !== "tray" ? "sel" : ""}">Minimise to taskbar</button>
+        <button data-close="tray" class="${s.close_action === "tray" ? "sel" : ""}">Hide to tray</button>
+      </div>
+      <div class="hint" style="margin-top:8px">“Hide to tray” frees the window's memory; reopen from the tray icon.</div>
+    </div>
+    <div class="scard">
+      <div class="scard-head"><i class="i-yellow">${ICON.power}</i><h3>Startup</h3></div>
+      ${toggle("launch_at_login", "Launch at login", "Start automatically when you sign in.", s.launch_at_login)}
+      ${toggle("start_minimized", "Start in the background", "Start without opening this window.", s.start_minimized)}
+    </div>
+    <div class="scard">
+      <div class="scard-head"><i class="i-tan">${ICON.info}</i><h3>About</h3></div>
+      <div class="muted">Skink Sync ${esc(snap.version)} · built in Rust. Syncing runs in a small background service; use <b>Quit</b> in the tray menu to stop it completely.</div>
+    </div>
+  </div>`;
+}
+
+function toggle(name, title, sub, on) {
+  return `<label class="toggle-row"><div class="t"><b>${title}</b><span>${sub}</span></div>
+    <span class="switch"><input type="checkbox" name="${name}" ${on ? "checked" : ""}/><i></i></span></label>`;
+}
+
+async function saveSettings(patch) {
+  const s = { ...snap.settings, ...patch };
+  await call("save_settings", { settings: s });
+  snap.settings = s;
+  renderNav();
+}
+
+// ---------------------------------------------------------------------------
+// Views & global actions
+// ---------------------------------------------------------------------------
+function setView(v) {
+  view = v;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("active", b.dataset.view === v));
+  for (const k of ["jobs", "activity", "settings"]) $(`#view-${k}`).hidden = k !== v;
+  $("#canvas").scrollTop = 0;
+  if (v === "settings") renderSettings();
+  render();
+}
+
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+$("#btn-new").addEventListener("click", () => editJob(null));
+$("#g-pause").addEventListener("click", () => call("set_paused", { paused: !snap.settings.paused }));
+
+
+const viewSettings = $("#view-settings");
+viewSettings.addEventListener("input", (e) => {
+  if (e.target.id === "bw-range") {
+    const v = BW_STOPS[+e.target.value];
+    $("#bw-label").textContent = bw(v);
+    $("#bw-mbit").textContent = v ? `≈ ${((v * 8) / 1024).toFixed(1)} Mbit/s` : "Use the full connection";
+  }
+});
+viewSettings.addEventListener("change", async (e) => {
+  const t = e.target;
+  if (t.id === "bw-range") await saveSettings({ bandwidth_kbps: BW_STOPS[+t.value] });
+  else if (t.id === "bw-custom") await saveSettings({ bandwidth_kbps: Math.max(0, Math.round(+t.value || 0)) });
+  else if (t.name) await saveSettings({ [t.name]: t.checked }).catch(() => (t.checked = !t.checked));
+  else return;
+  renderSettings();
+  toast("Settings saved");
+});
+viewSettings.addEventListener("click", async (e) => {
+  const chip = e.target.closest("[data-bw]");
+  if (chip) {
+    await saveSettings({ bandwidth_kbps: +chip.dataset.bw });
+    renderSettings();
+    toast(`Bandwidth limit: ${bw(+chip.dataset.bw)}`);
+  }
+  const cl = e.target.closest("[data-close]");
+  if (cl) { await saveSettings({ close_action: cl.dataset.close }); renderSettings(); toast(cl.dataset.close === "tray" ? "✕ now hides to the tray" : "✕ now minimises to the taskbar"); return; }
+  const par = e.target.closest("[data-par]");
+  if (par) {
+    const v = Math.min(8, Math.max(1, snap.settings.parallel + +par.dataset.par));
+    await saveSettings({ parallel: v });
+    $("#par").textContent = v;
+  }
+});
+
+$("#view-jobs").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const id = b.dataset.id;
+  const job = id && snap.jobs.find((j) => j.id === id);
+  switch (b.dataset.act) {
+    case "new": return editJob(null);
+    case "runall": return call("run_all").then(() => toast("Synchronising all jobs"));
+    case "bandwidth": return setView("settings");
+    case "run": return call("run_job", { id });
+    case "stop": return call("stop_job", { id });
+    case "open": return call("open_folder", { path: b.dataset.path });
+    case "conflicts": return showConflicts(job);
+    case "menu": return openMenu(b, job);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Job menu
+// ---------------------------------------------------------------------------
+function openMenu(anchor, job) {
+  const m = $("#menu");
+  menuFor = job.id;
+  m.innerHTML = `
+    <button data-m="edit">${ICON.edit} Edit job</button>
+    <button data-m="verify">${ICON.shield} Check sync quality</button>
+    <button data-m="versions">${ICON.history} Versions &amp; recovery</button>
+    <button data-m="conflicts">${ICON.alert} Conflicts${job.status.conflicts ? ` (${job.status.conflicts})` : ""}</button>
+    <hr/>
+    <button data-m="toggle">${ICON.power} ${job.enabled ? "Disable job" : "Enable job"}</button>
+    <button data-m="delete" class="danger">${ICON.trash} Delete job</button>`;
+  m.hidden = false;
+  const r = anchor.getBoundingClientRect();
+  m.style.top = Math.min(r.bottom + 6, innerHeight - m.offsetHeight - 10) + "px";
+  m.style.left = Math.max(10, r.right - m.offsetWidth) + "px";
+}
+function closeMenu() { $("#menu").hidden = true; menuFor = null; }
+document.addEventListener("mousedown", (e) => { if (!e.target.closest("#menu") && !e.target.closest('[data-act="menu"]')) closeMenu(); });
+$("#menu").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-m]");
+  if (!b) return;
+  const job = snap.jobs.find((j) => j.id === menuFor);
+  closeMenu();
+  if (!job) return;
+  switch (b.dataset.m) {
+    case "edit": return editJob(job);
+    case "verify": return verifyJob(job);
+    case "versions": return showVersions(job);
+    case "conflicts": return showConflicts(job);
+    case "toggle": {
+      const { status, ...cfg } = job;
+      await call("save_job", { job: { ...cfg, enabled: !job.enabled } });
+      return toast(job.enabled ? "Job disabled" : "Job enabled");
+    }
+    case "delete": return confirmDelete(job);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Modal helpers
+// ---------------------------------------------------------------------------
+function modal(title, body, foot = "", narrow = false) {
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = body;
+  $("#modal-foot").innerHTML = foot;
+  $(".modal").classList.toggle("narrow", narrow);
+  $("#modal").hidden = false;
+  $("#modal-body").scrollTop = 0;
+  return $("#modal");
+}
+function closeModal() { $("#modal").hidden = true; $("#modal-body").innerHTML = ""; }
+$("#modal-close").addEventListener("click", closeModal);
+$("#modal").addEventListener("mousedown", (e) => { if (e.target.id === "modal") closeModal(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); closeModal(); } });
+
+function confirmDelete(job) {
+  const m = modal("Delete job?", `<p>“${esc(job.name)}” will stop synchronising. <b>No files are deleted</b> — both folders stay exactly as they are.</p>`,
+    `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="ok" style="background:var(--red);border-color:var(--red)">Delete job</button>`, true);
+  $("#modal-foot").onclick = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "cancel") closeModal();
+    if (x === "ok") { await call("delete_job", { id: job.id }); closeModal(); toast("Job deleted"); }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Job editor
+// ---------------------------------------------------------------------------
+const DEFAULT_JOB = {
+  id: "", name: "", left: "", right: "", mode: "two_way", enabled: true, watch: true,
+  schedule: { interval_minutes: 15, daily_at: "" },
+  filters: { exclude: ["Thumbs.db", "desktop.ini", ".DS_Store", "~$*", "*.tmp", "*.crdownload", "*.part"], include: [], max_size_mb: 0, modified_within_days: 0 },
+  verify: true, delta: true, versioning: { enabled: true, keep: 10, max_age_days: 30 }, conflict: "keep_both",
+};
+
+function editJob(job) {
+  const j = structuredClone(job ? (({ status, ...rest }) => rest)(job) : DEFAULT_JOB);
+  const intervals = [[0, "Off"], [5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [180, "Every 3 hours"], [360, "Every 6 hours"], [1440, "Once a day"]];
+  if (!intervals.some(([v]) => v === j.schedule.interval_minutes)) intervals.push([j.schedule.interval_minutes, `Every ${j.schedule.interval_minutes} minutes`]);
+  const body = `
+    <div id="job-err"></div>
+    <div class="section">
+      <div class="field"><label>Name</label><input class="input" name="name" placeholder="e.g. Documents Backup" value="${esc(j.name)}" /></div>
+      <div class="grid2">
+        <div class="field"><label id="l-left">Left folder</label>
+          <div class="row"><input class="input" name="left" placeholder="Choose a folder…" value="${esc(j.left)}" /><button class="btn" data-pick="left">${ICON.folder}</button></div></div>
+        <div class="field"><label id="l-right">Right folder</label>
+          <div class="row"><input class="input" name="right" placeholder="Choose a folder…" value="${esc(j.right)}" /><button class="btn" data-pick="right">${ICON.folder}</button></div></div>
+      </div>
+      <div class="hint">Any folder works: this computer, an external drive, a network share or NAS, or the local folder of a cloud drive (OneDrive, Dropbox, Google Drive, iCloud).</div>
+    </div>
+    <div class="section">
+      <h4>How files move</h4>
+      <div class="grid3">${Object.entries(MODES).map(([k, m]) => `
+        <div class="choice ${j.mode === k ? "sel" : ""}" data-mode="${k}"><b>${ICON[m.icon]} ${m.label}</b><span>${m.desc}</span></div>`).join("")}</div>
+      <div class="field" id="conflict-field" style="margin-top:14px">
+        <label>When a file changed on both sides</label>
+        <select class="input" name="conflict">${Object.entries(CONFLICTS).map(([k, v]) => `<option value="${k}" ${j.conflict === k ? "selected" : ""}>${v}</option>`).join("")}</select>
+      </div>
+    </div>
+    <div class="section">
+      <h4>Automation</h4>
+      ${toggle("watch", "Real-time monitoring", "Synchronise within seconds after files change.", j.watch)}
+      <div class="grid2" style="margin-top:8px">
+        <div class="field"><label>Periodic check</label>
+          <select class="input" name="interval">${intervals.map(([v, n]) => `<option value="${v}" ${j.schedule.interval_minutes === v ? "selected" : ""}>${n}</option>`).join("")}</select>
+          <span class="hint">Catches anything monitoring can't see (e.g. network shares).</span></div>
+        <div class="field"><label>Also run daily at</label><input class="input" type="time" name="daily_at" value="${esc(j.schedule.daily_at)}" />
+          <span class="hint">Optional — handy for large overnight backups.</span></div>
+      </div>
+    </div>
+    <div class="section">
+      <h4>Integrity &amp; efficiency</h4>
+      ${toggle("verify", "Verify every copy", "Re-read each transferred file and compare BLAKE3 checksums with the source. Mismatches are retried.", j.verify)}
+      ${toggle("delta", "Block-level transfers", "For large files only the changed blocks are written. Interrupted transfers resume.", j.delta)}
+    </div>
+    <div class="section">
+      <h4>Versioning</h4>
+      ${toggle("versioning", "Keep previous versions", "Replaced and deleted files are kept in a hidden .skink-versions folder so you can restore them.", j.versioning.enabled)}
+      <div class="grid2" style="margin-top:8px" id="ver-opts">
+        <div class="field"><label>Versions per file</label><input class="input" type="number" min="0" name="keep" value="${j.versioning.keep}" /><span class="hint">0 = unlimited</span></div>
+        <div class="field"><label>Delete versions after (days)</label><input class="input" type="number" min="0" name="max_age_days" value="${j.versioning.max_age_days}" /><span class="hint">0 = keep forever</span></div>
+      </div>
+    </div>
+    <div class="section">
+      <h4>Filters</h4>
+      <div class="grid2">
+        <div class="field"><label>Exclude</label><textarea class="input" name="exclude" rows="4">${esc(j.filters.exclude.join("\n"))}</textarea>
+          <span class="hint">One pattern per line: <code>*.tmp</code>, <code>node_modules</code>, <code>Projects/Archive/**</code></span></div>
+        <div class="field"><label>Only include</label><textarea class="input" name="include" rows="4" placeholder="Everything">${esc(j.filters.include.join("\n"))}</textarea>
+          <span class="hint">Leave empty to include everything, e.g. <code>*.docx</code></span></div>
+      </div>
+      <div class="grid2">
+        <div class="field"><label>Skip files larger than (MB)</label><input class="input" type="number" min="0" name="max_size_mb" value="${j.filters.max_size_mb}" /><span class="hint">0 = no limit</span></div>
+        <div class="field"><label>Only files modified in the last (days)</label><input class="input" type="number" min="0" name="modified_within_days" value="${j.filters.modified_within_days}" /><span class="hint">0 = any age</span></div>
+      </div>
+    </div>
+    <div class="section">${toggle("enabled", "Job enabled", "Disabled jobs keep their settings but never run.", j.enabled)}</div>`;
+  modal(job ? "Edit job" : "New job", body, `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="save">${job ? "Save changes" : "Create job"}</button>`);
+  const B = $("#modal-body");
+
+  const sync = () => {
+    const two = j.mode === "two_way";
+    $("#l-left").textContent = two ? "Left folder" : "Source folder";
+    $("#l-right").textContent = two ? "Right folder" : "Destination folder";
+    $("#conflict-field").hidden = !two;
+    $("#ver-opts").style.opacity = $('[name="versioning"]', B).checked ? 1 : 0.45;
+  };
+  sync();
+
+  B.onclick = async (e) => {
+    const c = e.target.closest("[data-mode]");
+    if (c) {
+      j.mode = c.dataset.mode;
+      B.querySelectorAll("[data-mode]").forEach((x) => x.classList.toggle("sel", x === c));
+      sync();
+    }
+    const pick = e.target.closest("[data-pick]");
+    if (pick) {
+      const p = await call("pick_folder");
+      if (p) {
+        $(`[name="${pick.dataset.pick}"]`, B).value = p;
+        const name = $('[name="name"]', B);
+        if (!name.value && pick.dataset.pick === "left") name.value = p.split(/[\\/]/).filter(Boolean).pop() || "";
+      }
+    }
+  };
+  B.onchange = sync;
+
+  $("#modal-foot").onclick = async (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "cancel") return closeModal();
+    if (x !== "save") return;
+    const v = (n) => $(`[name="${n}"]`, B);
+    const lines = (n) => v(n).value.split("\n").map((s) => s.trim()).filter(Boolean);
+    const out = {
+      ...j,
+      name: v("name").value,
+      left: v("left").value,
+      right: v("right").value,
+      conflict: v("conflict").value,
+      watch: v("watch").checked,
+      enabled: v("enabled").checked,
+      verify: v("verify").checked,
+      delta: v("delta").checked,
+      schedule: { interval_minutes: +v("interval").value, daily_at: v("daily_at").value },
+      versioning: { enabled: v("versioning").checked, keep: +v("keep").value || 0, max_age_days: +v("max_age_days").value || 0 },
+      filters: { exclude: lines("exclude"), include: lines("include"), max_size_mb: +v("max_size_mb").value || 0, modified_within_days: +v("modified_within_days").value || 0 },
+    };
+    const btn = e.target.closest("button");
+    btn.disabled = true;
+    try {
+      await api.invoke("save_job", { job: out });
+      closeModal();
+      toast(job ? "Job saved" : "Job created — first sync starting");
+    } catch (err) {
+      $("#job-err").innerHTML = `<div class="form-error">${esc(err)}</div>`;
+      B.scrollTop = 0;
+      btn.disabled = false;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Sync quality check
+// ---------------------------------------------------------------------------
+async function verifyJob(job) {
+  modal(`Sync quality — ${job.name}`, `<div class="center"><div class="spinner"></div><div class="muted">Comparing every file on both sides with BLAKE3 checksums…</div></div>`, "", true);
+  let r;
+  try {
+    r = await api.invoke("verify_job", { id: job.id });
+  } catch (e) {
+    $("#modal-body").innerHTML = `<div class="form-error">${esc(e)}</div>`;
+    return;
+  }
+  if ($("#modal").hidden) return;
+  const C = 2 * Math.PI * 45;
+  const perfect = !(r.mismatched.length + r.missing_left.length + r.missing_right.length + r.unreadable.length);
+  r.score = perfect ? 100 : Math.min(99.9, Math.floor(r.score * 10) / 10);
+  const color = perfect ? "var(--green)" : r.score >= 90 ? "var(--yellow)" : "var(--red)";
+  const list = (title, arr) => (arr.length ? `<h4 style="margin:14px 0 6px">${title} (${arr.length})</h4><div class="list">${arr.slice(0, 100).map((p) => `<div class="li"><div class="grow name" style="font-weight:500">${esc(p)}</div></div>`).join("")}</div>` : "");
+  const twoWay = job.mode === "two_way";
+  $("#modal-body").innerHTML = `
+    <div class="score">
+      <div class="ring"><svg viewBox="0 0 110 110"><circle class="bg" cx="55" cy="55" r="45"/><circle class="fg" cx="55" cy="55" r="45" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - r.score / 100)}" style="stroke:${color}"/></svg>
+        <div class="num">${perfect ? 100 : r.score.toFixed(1)}%</div></div>
+      <div>
+        <div style="font-weight:700;font-size:16px;margin-bottom:6px">${perfect ? "Both sides are identical" : "Some files are not in sync"}</div>
+        <div class="stats">
+          <span>Files compared</span><b>${r.checked.toLocaleString()}</b>
+          <span>Identical</span><b>${r.matched.toLocaleString()} (${bytes(r.bytes)})</b>
+          <span>Different content</span><b>${r.mismatched.length}</b>
+          <span>Missing</span><b>${r.missing_right.length + r.missing_left.length}</b>
+        </div>
+      </div>
+    </div>
+    ${!perfect ? `<div class="hint">Run “Sync now” to repair these. Differences can also mean files were changed moments ago, or conflicts waiting for you.</div>` : ""}
+    ${list("Different content", r.mismatched)}
+    ${list(twoWay ? "Only on the left" : "Missing at the destination", r.missing_right)}
+    ${list(twoWay ? "Only on the right" : "Extra at the destination", r.missing_left)}
+    ${list("Could not be read", r.unreadable)}`;
+  $("#modal-foot").innerHTML = `<button class="btn" data-x="close">Close</button>${!perfect ? `<button class="btn btn-primary" data-x="sync">${ICON.sync} Sync now</button>` : ""}`;
+  $("#modal-foot").onclick = (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "sync") call("run_job", { id: job.id });
+    if (x) closeModal();
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Versions & recovery
+// ---------------------------------------------------------------------------
+async function showVersions(job) {
+  modal(`Versions — ${job.name}`, `<div class="center"><div class="spinner"></div></div>`);
+  const items = await call("list_versions", { id: job.id });
+  if (!items.length) {
+    $("#modal-body").innerHTML = `<div class="empty" style="padding:30px"><h2 style="font-size:17px">No previous versions yet</h2><p>${job.versioning.enabled ? "When Skink Sync replaces or deletes a file, the previous copy will appear here." : "Versioning is turned off for this job. Turn it on in Edit job."}</p></div>`;
+    return;
+  }
+  const sideName = (s) => (job.mode === "two_way" ? (s === "left" ? "Left" : "Right") : s === "left" ? "Source" : "Destination");
+  const draw = (q) => {
+    const f = items.filter((v) => !q || v.path.toLowerCase().includes(q));
+    $("#ver-list").innerHTML = f.slice(0, 400).map((v, i) => `
+      <div class="li">
+        <div class="grow"><div class="name" title="${esc(v.path)}">${esc(v.path)}</div><div class="sub">${esc(v.time)} · ${sideName(v.side)} · ${bytes(v.size)}</div></div>
+        <button class="btn btn-sm" data-restore="${items.indexOf(v)}">${ICON.history} Restore</button>
+      </div>`).join("") || `<div class="li muted">No match</div>`;
+  };
+  $("#modal-body").innerHTML = `
+    <div class="field"><input class="input" id="ver-q" placeholder="Search ${items.length} versions…" /></div>
+    <div class="list" id="ver-list"></div>
+    <div class="hint" style="margin-top:10px">Restoring puts that version back in place (the current file is kept as a version too) and then synchronises it.</div>`;
+  draw("");
+  $("#ver-q").oninput = (e) => draw(e.target.value.toLowerCase());
+  $("#ver-list").onclick = async (e) => {
+    const b = e.target.closest("[data-restore]");
+    if (!b) return;
+    const v = items[+b.dataset.restore];
+    b.disabled = true;
+    await call("restore_version", { id: job.id, side: v.side, version: v.version }).finally(() => (b.disabled = false));
+    toast(`Restored ${v.path.split("/").pop()}`);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Conflicts
+// ---------------------------------------------------------------------------
+async function showConflicts(job) {
+  const items = await call("list_conflicts", { id: job.id });
+  if (!items.length) {
+    modal("Conflicts", `<div class="empty" style="padding:30px"><h2 style="font-size:17px">No conflicts</h2><p>When a file is changed on both sides between two syncs and the job is set to “Ask me”, it will wait here for your decision.</p></div>`, "", true);
+    return;
+  }
+  const when = (ns) => new Date(ns / 1e6).toLocaleString();
+  modal(`Conflicts — ${job.name}`, `<p class="muted" style="margin-top:0">These files changed on both sides. Choose which version to keep — the other one is saved in version history${job.versioning.enabled ? "" : " (versioning is off: it will be overwritten)"}.</p>
+    <div class="list">${items.map((c, i) => `
+      <div class="li" style="display:block" data-row="${i}">
+        <div class="name">${esc(c.path)}</div>
+        <div class="cmp"><div><b>Left</b>${when(c.left_mtime)} · ${bytes(c.left_size)}</div><div><b>Right</b>${when(c.right_mtime)} · ${bytes(c.right_size)}</div></div>
+        <div class="row"><button class="btn btn-sm" data-c="left">Keep left</button><button class="btn btn-sm" data-c="right">Keep right</button><button class="btn btn-sm" data-c="both">Keep both</button></div>
+      </div>`).join("")}</div>`);
+  $("#modal-body").onclick = async (e) => {
+    const b = e.target.closest("[data-c]");
+    if (!b) return;
+    const row = b.closest("[data-row]");
+    const c = items[+row.dataset.row];
+    row.querySelectorAll("button").forEach((x) => (x.disabled = true));
+    try {
+      await call("resolve_conflict", { id: job.id, path: c.path, choice: b.dataset.c });
+      row.innerHTML = `<div class="row" style="color:var(--green)">${ICON.check} ${esc(c.path)} — resolved</div>`;
+    } catch {
+      row.querySelectorAll("button").forEach((x) => (x.disabled = false));
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+(async () => {
+  api = T
+    ? { invoke: (c, a) => T.core.invoke(c, a), listen: (e, f) => T.event.listen(e, (ev) => f(ev.payload)) }
+    : demoBackend();
+  snap = await api.invoke("get_snapshot");
+  render();
+  api.listen("snapshot", (s) => {
+    snap = s;
+    render();
+  });
+  // Keep relative times fresh.
+  setInterval(() => view === "jobs" && render(), 30000);
+})();
+
+// ---------------------------------------------------------------------------
+// Demo backend for previewing the UI in a browser (not used inside the app).
+// ---------------------------------------------------------------------------
+function demoBackend() {
+  const now = Date.now();
+  const listeners = [];
+  const state = {
+    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, close_action: "minimize" },
+    running: "b",
+    rate: 3_400_000,
+    version: "0.1.0 (preview)",
+    activity: [
+      { time: now - 60_000, job: "Photography", kind: "ok", message: "Synchronised: 14 copied (212 MB sent), 14 verified" },
+      { time: now - 600_000, job: "Documents Backup", kind: "ok", message: "Integrity check: 100.0% — 4,812 of 4,812 files identical" },
+      { time: now - 3_600_000, job: "Client Projects", kind: "warn", message: "1 conflict(s) need your decision" },
+      { time: now - 7_200_000, job: "", kind: "info", message: "Skink Sync started" },
+    ],
+    jobs: [
+      { ...structuredClone(DEFAULT_JOB), id: "a", name: "Documents Backup", left: "C:\\Users\\Kim\\Documents", right: "D:\\Cloud\\Backups\\Documents", mode: "backup",
+        status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 660_000, last_report: { files: 4812, errors: [] } } },
+      { ...structuredClone(DEFAULT_JOB), id: "b", name: "Photography", left: "C:\\Users\\Kim\\Pictures", right: "\\\\NAS\\photos", mode: "two_way",
+        status: { state: "running", watching: true, conflicts: 0, last_run: now - 3_600_000, progress: { phase: "Synchronising", done: 9, total: 24, bytes_done: 140e6, bytes_total: 380e6, current: "2026/December/IMG_4821.CR3" } } },
+      { ...structuredClone(DEFAULT_JOB), id: "c", name: "Client Projects", left: "C:\\Projects", right: "C:\\Users\\Kim\\OneDrive\\Projects", mode: "two_way", conflict: "ask",
+        status: { state: "idle", watching: true, conflicts: 1, last_run: now - 3_600_000, next_run: now + 1_200_000, last_report: { files: 1290, errors: [] } } },
+    ],
+  };
+  const emit = () => listeners.forEach((f) => f(structuredClone(state)));
+  const handlers = {
+    get_snapshot: () => structuredClone(state),
+    run_all: () => {},
+    run_job: () => {},
+    stop_job: () => {},
+    set_paused: ({ paused }) => { state.settings.paused = paused; emit(); },
+    save_settings: ({ settings }) => { state.settings = settings; emit(); },
+    save_job: ({ job }) => {
+      if (!job.name) throw "Please give the job a name";
+      if (!job.left || !job.right) throw "Both locations must be set";
+      const i = state.jobs.findIndex((x) => x.id === job.id);
+      if (i >= 0) state.jobs[i] = { ...job, status: state.jobs[i].status };
+      else state.jobs.push({ ...job, id: String(Date.now()), status: { state: "queued", watching: true, conflicts: 0 } });
+      emit();
+    },
+    delete_job: ({ id }) => { state.jobs = state.jobs.filter((x) => x.id !== id); emit(); },
+    pick_folder: () => "C:\\Users\\Kim\\Music",
+    open_folder: () => {},
+    verify_job: () => new Promise((res) => setTimeout(() => res({ checked: 4812, matched: 4810, bytes: 9.4e9, mismatched: ["Reports/Q3 summary.xlsx"], missing_right: ["Notes/todo.txt"], missing_left: [], unreadable: [], score: 99.96 }), 900)),
+    list_versions: () => [
+      { side: "right", path: "Reports/Important_Report.docx", version: "x", time: "2026-12-15 09:12:44", size: 182_000 },
+      { side: "right", path: "Reports/Important_Report.docx", version: "y", time: "2026-12-14 17:40:02", size: 179_500 },
+      { side: "left", path: "Budget 2027.xlsx", version: "z", time: "2026-12-13 11:05:19", size: 54_200 },
+    ],
+    restore_version: () => {},
+    list_conflicts: () => [{ path: "Acme/Proposal.docx", left_size: 120_000, left_mtime: (now - 3_000_000) * 1e6, right_size: 131_000, right_mtime: (now - 2_000_000) * 1e6 }],
+    resolve_conflict: () => {},
+  };
+  return {
+    invoke: async (cmd, args) => handlers[cmd](args || {}),
+    listen: (_e, f) => listeners.push(f),
+  };
+}

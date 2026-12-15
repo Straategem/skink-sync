@@ -1,0 +1,768 @@
+//! The three stages of a job run: Analyse, Determine what needs to happen, Synchronise.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+
+use super::config::{ConflictPolicy, Job, SyncMode};
+use super::filters::Compiled;
+use super::scan::{scan, Entry, Scan};
+use super::state::{BaseState, ConflictInfo, Record};
+use super::throttle::Throttle;
+use super::transfer::{self, will_delta};
+use super::util::{abs, hash_file, make_writable, mtime_of, now_ms, CANCELLED};
+use super::versions;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn other(self) -> Side {
+        match self {
+            Side::Left => Side::Right,
+            Side::Right => Side::Left,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Left => "left",
+            Side::Right => "right",
+        }
+    }
+    pub fn parse(s: &str) -> Result<Side, String> {
+        match s {
+            "left" => Ok(Side::Left),
+            "right" => Ok(Side::Right),
+            _ => Err(format!("unknown side {s}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Op {
+    Copy { from: Side, path: String },
+    Delete { side: Side, path: String },
+    /// Both sides already hold the same content: just remember it.
+    Record { path: String, rec: Record },
+    Forget { path: String },
+    KeepBoth { path: String },
+    Conflict { info: ConflictInfo },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct RunReport {
+    pub started: i64,
+    pub finished: i64,
+    pub files: u64,
+    pub copied: u32,
+    pub deleted: u32,
+    pub bytes_transferred: u64,
+    pub bytes_copied: u64,
+    pub verified: u32,
+    pub conflicts: u32,
+    pub pending_conflicts: u32,
+    pub errors: Vec<String>,
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Progress {
+    pub phase: String,
+    pub done: u64,
+    pub total: u64,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub current: String,
+}
+
+pub struct Ctx<'a> {
+    pub throttle: &'a Throttle,
+    pub cancel: &'a AtomicBool,
+    pub parallel: usize,
+    pub progress: &'a (dyn Fn(&Progress) + Sync),
+    /// Called with every path Skink Sync writes, so the watcher can ignore its own changes.
+    pub wrote: &'a (dyn Fn(&Path) + Sync),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Change {
+    Unchanged,
+    /// Timestamp changed but content did not.
+    Touched,
+    New,
+    Modified,
+    Deleted,
+    Absent,
+}
+
+use Change::*;
+
+struct Planner<'a> {
+    job: &'a Job,
+    left: &'a Path,
+    right: &'a Path,
+    ls: &'a Scan,
+    rs: &'a Scan,
+    base: &'a BaseState,
+    cancel: &'a AtomicBool,
+    hashes: HashMap<(Side, String), String>,
+}
+
+impl Planner<'_> {
+    fn root(&self, s: Side) -> &Path {
+        match s {
+            Side::Left => self.left,
+            Side::Right => self.right,
+        }
+    }
+    fn entry(&self, s: Side, p: &str) -> Option<Entry> {
+        match s {
+            Side::Left => self.ls.files.get(p).copied(),
+            Side::Right => self.rs.files.get(p).copied(),
+        }
+    }
+    fn hash(&mut self, s: Side, p: &str) -> Result<String, String> {
+        if let Some(h) = self.hashes.get(&(s, p.to_string())) {
+            return Ok(h.clone());
+        }
+        let h = hash_file(&abs(self.root(s), p), self.cancel, None)?;
+        self.hashes.insert((s, p.to_string()), h.clone());
+        Ok(h)
+    }
+
+    fn classify(&mut self, s: Side, p: &str) -> Result<Change, String> {
+        let rec = self.base.records.get(p);
+        Ok(match (self.entry(s, p), rec) {
+            (Some(e), Some(r)) => {
+                let m = if s == Side::Left { r.lm } else { r.rm };
+                if e.size == r.size && e.mtime == m {
+                    Unchanged
+                } else if e.size == r.size && self.hash(s, p)? == r.hash {
+                    Touched
+                } else {
+                    Modified
+                }
+            }
+            (Some(_), None) => New,
+            (None, Some(_)) => Deleted,
+            (None, None) => Absent,
+        })
+    }
+
+    fn record_both(&mut self, p: &str) -> Result<Record, String> {
+        let l = self.entry(Side::Left, p).unwrap();
+        let r = self.entry(Side::Right, p).unwrap();
+        let hash = match self.base.records.get(p) {
+            Some(rec) if rec.size == l.size && rec.lm == l.mtime => rec.hash.clone(),
+            Some(rec) if rec.size == r.size && rec.rm == r.mtime => rec.hash.clone(),
+            _ => self.hash(Side::Left, p)?,
+        };
+        Ok(Record { size: l.size, hash, lm: l.mtime, rm: r.mtime })
+    }
+
+    fn same_content(&mut self, p: &str) -> Result<bool, String> {
+        let (l, r) = (self.entry(Side::Left, p), self.entry(Side::Right, p));
+        match (l, r) {
+            (Some(l), Some(r)) if l.size == r.size => Ok(self.hash(Side::Left, p)? == self.hash(Side::Right, p)?),
+            _ => Ok(false),
+        }
+    }
+
+    fn conflict(&self, p: &str) -> Op {
+        let l = self.entry(Side::Left, p).unwrap();
+        let r = self.entry(Side::Right, p).unwrap();
+        let path = p.to_string();
+        match self.job.conflict {
+            ConflictPolicy::PreferLeft => Op::Copy { from: Side::Left, path },
+            ConflictPolicy::PreferRight => Op::Copy { from: Side::Right, path },
+            ConflictPolicy::PreferNewer => {
+                Op::Copy { from: if l.mtime >= r.mtime { Side::Left } else { Side::Right }, path }
+            }
+            ConflictPolicy::KeepBoth => Op::KeepBoth { path },
+            ConflictPolicy::Ask => Op::Conflict {
+                info: ConflictInfo { path, left_size: l.size, left_mtime: l.mtime, right_size: r.size, right_mtime: r.mtime },
+            },
+        }
+    }
+
+    fn plan(&mut self) -> Result<Vec<Op>, String> {
+        let mut paths: BTreeSet<&String> = BTreeSet::new();
+        paths.extend(self.ls.files.keys());
+        paths.extend(self.rs.files.keys());
+        paths.extend(self.base.records.keys());
+        let paths: Vec<String> = paths.into_iter().cloned().collect();
+        let mut ops = vec![];
+        for p in &paths {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(CANCELLED.into());
+            }
+            if self.ls.is_shadowed(p) || self.rs.is_shadowed(p) {
+                continue;
+            }
+            let l = self.classify(Side::Left, p)?;
+            let r = self.classify(Side::Right, p)?;
+            let op = if self.job.mode == SyncMode::TwoWay { self.two_way(p, l, r)? } else { self.one_way(p, l, r)? };
+            ops.extend(op);
+        }
+        Ok(ops)
+    }
+
+    fn two_way(&mut self, p: &str, l: Change, r: Change) -> Result<Option<Op>, String> {
+        let path = p.to_string();
+        let calm = |c: Change| matches!(c, Unchanged | Touched);
+        Ok(match (l, r) {
+            (Unchanged, Unchanged) => None,
+            (a, b) if calm(a) && calm(b) => Some(Op::Record { rec: self.record_both(p)?, path }),
+            (New | Modified, b) if calm(b) => Some(Op::Copy { from: Side::Left, path }),
+            (a, New | Modified) if calm(a) => Some(Op::Copy { from: Side::Right, path }),
+            (Deleted, b) if calm(b) => Some(Op::Delete { side: Side::Right, path }),
+            (a, Deleted) if calm(a) => Some(Op::Delete { side: Side::Left, path }),
+            (Deleted, Deleted) => Some(Op::Forget { path }),
+            // A modification wins over a deletion: never lose edited data.
+            (New | Modified, Deleted | Absent) => Some(Op::Copy { from: Side::Left, path }),
+            (Deleted | Absent, New | Modified) => Some(Op::Copy { from: Side::Right, path }),
+            (New | Modified, New | Modified) => {
+                if self.same_content(p)? {
+                    Some(Op::Record { rec: self.record_both(p)?, path })
+                } else {
+                    Some(self.conflict(p))
+                }
+            }
+            _ => None,
+        })
+    }
+
+    fn one_way(&mut self, p: &str, l: Change, r: Change) -> Result<Option<Op>, String> {
+        let path = p.to_string();
+        let calm = |c: Change| matches!(c, Unchanged | Touched);
+        let left_exists = self.entry(Side::Left, p).is_some();
+        let right_exists = self.entry(Side::Right, p).is_some();
+        Ok(if left_exists {
+            if calm(l) && calm(r) {
+                if l == Unchanged && r == Unchanged { None } else { Some(Op::Record { rec: self.record_both(p)?, path }) }
+            } else if right_exists && self.same_content(p)? {
+                Some(Op::Record { rec: self.record_both(p)?, path })
+            } else {
+                Some(Op::Copy { from: Side::Left, path })
+            }
+        } else if right_exists && self.job.mode == SyncMode::Mirror {
+            Some(Op::Delete { side: Side::Right, path })
+        } else if self.base.records.contains_key(p) {
+            Some(Op::Forget { path })
+        } else {
+            None
+        })
+    }
+}
+
+struct Exec<'a> {
+    job: &'a Job,
+    left: PathBuf,
+    right: PathBuf,
+    ctx: &'a Ctx<'a>,
+    state: Mutex<BaseState>,
+    report: Mutex<RunReport>,
+    done: AtomicU64,
+    bytes_done: AtomicU64,
+    total: u64,
+    bytes_total: u64,
+}
+
+impl Exec<'_> {
+    fn root(&self, s: Side) -> &Path {
+        match s {
+            Side::Left => &self.left,
+            Side::Right => &self.right,
+        }
+    }
+
+    fn emit(&self, phase: &str, current: &str) {
+        (self.ctx.progress)(&Progress {
+            phase: phase.into(),
+            done: self.done.load(Ordering::Relaxed),
+            total: self.total,
+            bytes_done: self.bytes_done.load(Ordering::Relaxed),
+            bytes_total: self.bytes_total,
+            current: current.into(),
+        });
+    }
+
+    fn wrote(&self, p: &Path) {
+        (self.ctx.wrote)(p);
+    }
+
+    /// Copy `path` from one side to the other, updating the record.
+    fn copy(&self, from: Side, path: &str, to_path: Option<&str>) -> Result<(), String> {
+        let to = from.other();
+        let dst_rel = to_path.unwrap_or(path);
+        let src = abs(self.root(from), path);
+        let dst = abs(self.root(to), dst_rel);
+        let size = fs::metadata(&src).map(|m| m.len()).map_err(|e| format!("cannot read source: {e}"))?;
+        if self.job.versioning.enabled && dst.is_file() {
+            let in_place = will_delta(&dst, size, self.job.delta);
+            versions::preserve(self.root(to), dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
+        }
+        self.wrote(&dst);
+        self.wrote(&transfer::part_path(&dst));
+        let progress = |n: u64| {
+            self.bytes_done.fetch_add(n, Ordering::Relaxed);
+            self.emit("Synchronising", path);
+        };
+        let opts = transfer::Opts {
+            delta: self.job.delta,
+            verify: self.job.verify,
+            throttle: self.ctx.throttle,
+            cancel: self.ctx.cancel,
+            progress: &progress,
+        };
+        let out = transfer::copy_verified(&src, &dst, &opts);
+        // Mark again once writing is done: the watcher reports our writes slightly later.
+        self.wrote(&dst);
+        let out = out?;
+        let (lm, rm) = if from == Side::Left { (out.src_mtime, out.dst_mtime) } else { (out.dst_mtime, out.src_mtime) };
+        self.state
+            .lock()
+            .unwrap()
+            .records
+            .insert(dst_rel.to_string(), Record { size: out.size, hash: out.hash, lm, rm });
+        let mut r = self.report.lock().unwrap();
+        r.copied += 1;
+        r.bytes_transferred += out.written;
+        r.bytes_copied += out.size;
+        if out.verified {
+            r.verified += 1;
+        }
+        Ok(())
+    }
+
+    fn delete(&self, side: Side, path: &str) -> Result<(), String> {
+        let root = self.root(side);
+        let p = abs(root, path);
+        if p.is_file() {
+            self.wrote(&p);
+            if self.job.versioning.enabled {
+                versions::preserve(root, path, false).map_err(|e| e.to_string())?;
+            } else {
+                make_writable(&p);
+                fs::remove_file(&p).map_err(|e| e.to_string())?;
+            }
+            // Remove folders left empty, unless the folder still exists on the other side.
+            let other = self.root(side.other());
+            let mut rel = path;
+            while let Some(i) = rel.rfind('/') {
+                rel = &rel[..i];
+                let dir = abs(root, rel);
+                if abs(other, rel).exists() || fs::read_dir(&dir).map(|mut d| d.next().is_some()).unwrap_or(true) {
+                    break;
+                }
+                self.wrote(&dir);
+                if fs::remove_dir(&dir).is_err() {
+                    break;
+                }
+            }
+        }
+        self.state.lock().unwrap().records.remove(path);
+        self.report.lock().unwrap().deleted += 1;
+        Ok(())
+    }
+
+    fn keep_both(&self, path: &str) -> Result<(), String> {
+        let lm = fs::metadata(abs(&self.left, path)).map(|m| mtime_of(&m)).map_err(|e| e.to_string())?;
+        let rm = fs::metadata(abs(&self.right, path)).map(|m| mtime_of(&m)).map_err(|e| e.to_string())?;
+        let (winner, loser) = if lm >= rm { (Side::Left, Side::Right) } else { (Side::Right, Side::Left) };
+        let (dir, name) = match path.rfind('/') {
+            Some(i) => (&path[..=i], &path[i + 1..]),
+            None => ("", path),
+        };
+        let (stem, ext) = match name.rfind('.') {
+            Some(i) if i > 0 => (&name[..i], &name[i..]),
+            _ => (name, ""),
+        };
+        let stamp = Local::now().format("%Y-%m-%d %H%M");
+        let mut cname = format!("{dir}{stem} (conflict {} {stamp}){ext}", loser.name());
+        let mut n = 2;
+        while abs(&self.left, &cname).exists() || abs(&self.right, &cname).exists() {
+            cname = format!("{dir}{stem} (conflict {} {stamp} {n}){ext}", loser.name());
+            n += 1;
+        }
+        let from = abs(self.root(loser), path);
+        let to = abs(self.root(loser), &cname);
+        self.wrote(&from);
+        self.wrote(&to);
+        make_writable(&from);
+        fs::rename(&from, &to).map_err(|e| format!("cannot rename conflicting file: {e}"))?;
+        // Winner goes to the loser's side under the original name, the conflict copy goes across.
+        self.copy(winner, path, None)?;
+        self.copy(loser, &cname, None)?;
+        self.report.lock().unwrap().conflicts += 1;
+        Ok(())
+    }
+
+    fn run_op(&self, op: &Op) -> Result<(), String> {
+        match op {
+            Op::Copy { from, path } => self.copy(*from, path, None),
+            Op::Delete { side, path } => self.delete(*side, path),
+            Op::Record { path, rec } => {
+                self.state.lock().unwrap().records.insert(path.clone(), rec.clone());
+                Ok(())
+            }
+            Op::Forget { path } => {
+                self.state.lock().unwrap().records.remove(path);
+                Ok(())
+            }
+            Op::KeepBoth { path } => self.keep_both(path),
+            Op::Conflict { info } => {
+                self.state.lock().unwrap().conflicts.insert(info.path.clone(), info.clone());
+                Ok(())
+            }
+        }
+    }
+
+    fn run_all(&self, ops: &[&Op]) {
+        let next = AtomicUsize::new(0);
+        let workers = self.ctx.parallel.clamp(1, 16).min(ops.len().max(1));
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| loop {
+                    if self.ctx.cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(op) = ops.get(i) else { break };
+                    if let Err(e) = self.run_op(op) {
+                        if e == CANCELLED || self.ctx.cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let mut r = self.report.lock().unwrap();
+                        if r.errors.len() < 200 {
+                            r.errors.push(format!("{}: {e}", op_path(op)));
+                        }
+                    }
+                    self.done.fetch_add(1, Ordering::Relaxed);
+                    self.emit("Synchronising", op_path(op));
+                });
+            }
+        });
+    }
+}
+
+fn op_path(op: &Op) -> &str {
+    match op {
+        Op::Copy { path, .. } | Op::Delete { path, .. } | Op::Record { path, .. } | Op::Forget { path } | Op::KeepBoth { path } => path,
+        Op::Conflict { info } => &info.path,
+    }
+}
+
+pub fn validate_roots(job: &Job) -> Result<(PathBuf, PathBuf), String> {
+    if job.left.trim().is_empty() || job.right.trim().is_empty() {
+        return Err("Both locations must be set".into());
+    }
+    let l = PathBuf::from(job.left.trim());
+    let r = PathBuf::from(job.right.trim());
+    let (cl, cr) = (fs::canonicalize(&l).unwrap_or(l.clone()), fs::canonicalize(&r).unwrap_or(r.clone()));
+    if cl == cr || cl.starts_with(&cr) || cr.starts_with(&cl) {
+        return Err("The two locations must not be the same folder or inside each other".into());
+    }
+    Ok((l, r))
+}
+
+/// Run one job end to end.
+pub fn run(job: &Job, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String> {
+    let started = now_ms();
+    let (left, right) = validate_roots(job)?;
+    let filters = Compiled::new(&job.filters)?;
+
+    let mut base = BaseState::load(state_path);
+    if base.left != job.left || base.right != job.right {
+        base = BaseState { left: job.left.clone(), right: job.right.clone(), ..Default::default() };
+    }
+    base.conflicts.clear();
+
+    // Stage 1: analyse.
+    let progress = |phase: &str, n: usize| {
+        (ctx.progress)(&Progress { phase: phase.into(), done: n as u64, ..Default::default() });
+    };
+    let ls = scan(&left, &filters, ctx.cancel, |n| progress("Analysing", n))?;
+    let rs = scan(&right, &filters, ctx.cancel, |n| progress("Analysing", ls.files.len() + n))?;
+
+    // Safety net: an unplugged drive or emptied mount must never wipe the other side.
+    if !base.records.is_empty() {
+        let empty = |s: &Scan| s.files.is_empty() && s.ignored.is_empty() && s.unreadable.is_empty();
+        let wipes_right = empty(&ls) && !rs.files.is_empty() && job.mode != SyncMode::Backup;
+        let wipes_left = empty(&rs) && !ls.files.is_empty() && job.mode == SyncMode::TwoWay;
+        if wipes_right || wipes_left {
+            let empty = if wipes_right { &job.left } else { &job.right };
+            return Err(format!(
+                "\"{empty}\" looks empty. Skink Sync stopped to avoid deleting everything on the other side. \
+                 If this is intended, delete the files on both sides or recreate the job."
+            ));
+        }
+    }
+
+    // Stage 2: determine what needs to happen.
+    progress("Comparing", ls.files.len() + rs.files.len());
+    let mut planner = Planner { job, left: &left, right: &right, ls: &ls, rs: &rs, base: &base, cancel: ctx.cancel, hashes: HashMap::new() };
+    let ops = planner.plan()?;
+    let files = ls.files.len().max(rs.files.len()) as u64;
+
+    // Stage 3: synchronise. Deletions first, so folder clean-up cannot race new copies.
+    let size_of = |op: &Op| -> u64 {
+        match op {
+            Op::Copy { from: Side::Left, path } => ls.files.get(path).map_or(0, |e| e.size),
+            Op::Copy { from: Side::Right, path } => rs.files.get(path).map_or(0, |e| e.size),
+            Op::KeepBoth { path } => {
+                ls.files.get(path).map_or(0, |e| e.size) + rs.files.get(path).map_or(0, |e| e.size)
+            }
+            _ => 0,
+        }
+    };
+    let exec = Exec {
+        job,
+        left,
+        right,
+        ctx,
+        state: Mutex::new(base),
+        report: Mutex::new(RunReport { started, files, ..Default::default() }),
+        done: AtomicU64::new(0),
+        bytes_done: AtomicU64::new(0),
+        total: ops.len() as u64,
+        bytes_total: ops.iter().map(size_of).sum(),
+    };
+    exec.emit("Synchronising", "");
+    let (deletes, rest): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|o| matches!(o, Op::Delete { .. }));
+    exec.run_all(&deletes);
+    exec.run_all(&rest);
+
+    if job.versioning.enabled {
+        versions::prune(&exec.left, job.versioning.keep, job.versioning.max_age_days);
+        versions::prune(&exec.right, job.versioning.keep, job.versioning.max_age_days);
+    }
+
+    let mut state = exec.state.into_inner().unwrap();
+    let mut report = exec.report.into_inner().unwrap();
+    report.cancelled = ctx.cancel.load(Ordering::Relaxed);
+    report.pending_conflicts = state.conflicts.len() as u32;
+    report.finished = now_ms();
+    state.last_report = Some(report.clone());
+    state.save(state_path)?;
+    Ok(report)
+}
+
+/// Apply the user's choice for a conflict left for them ("left", "right" or "both").
+pub fn resolve_conflict(job: &Job, state_path: &Path, path: &str, choice: &str, ctx: &Ctx) -> Result<(), String> {
+    let (left, right) = validate_roots(job)?;
+    let mut base = BaseState::load(state_path);
+    let exec = Exec {
+        job,
+        left,
+        right,
+        ctx,
+        state: Mutex::new(std::mem::take(&mut base)),
+        report: Mutex::new(RunReport::default()),
+        done: AtomicU64::new(0),
+        bytes_done: AtomicU64::new(0),
+        total: 1,
+        bytes_total: 0,
+    };
+    match choice {
+        "left" => exec.copy(Side::Left, path, None)?,
+        "right" => exec.copy(Side::Right, path, None)?,
+        "both" => exec.keep_both(path)?,
+        _ => return Err("unknown choice".into()),
+    }
+    let mut state = exec.state.into_inner().unwrap();
+    state.conflicts.remove(path);
+    if let Some(r) = state.last_report.as_mut() {
+        r.pending_conflicts = state.conflicts.len() as u32;
+    }
+    state.save(state_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct T {
+        _d: tempfile::TempDir,
+        l: PathBuf,
+        r: PathBuf,
+        st: PathBuf,
+        job: Job,
+    }
+
+    fn setup(mode: SyncMode) -> T {
+        let d = tempfile::tempdir().unwrap();
+        let (l, r) = (d.path().join("L"), d.path().join("R"));
+        fs::create_dir_all(&l).unwrap();
+        fs::create_dir_all(&r).unwrap();
+        let job = Job {
+            id: "t".into(),
+            left: l.display().to_string(),
+            right: r.display().to_string(),
+            mode,
+            ..Default::default()
+        };
+        T { st: d.path().join("state.json"), _d: d, l, r, job }
+    }
+
+    fn go(t: &T) -> RunReport {
+        let th = Throttle::new(0);
+        let c = AtomicBool::new(false);
+        let ctx = Ctx { throttle: &th, cancel: &c, parallel: 2, progress: &|_| {}, wrote: &|_| {} };
+        run(&t.job, &t.st, &ctx).unwrap()
+    }
+
+    fn put(root: &Path, rel: &str, s: &str) {
+        let p = abs(root, rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, s).unwrap();
+        // Make sure mtimes differ between successive writes on coarse filesystems.
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    fn read(root: &Path, rel: &str) -> Option<String> {
+        fs::read_to_string(abs(root, rel)).ok()
+    }
+
+    #[test]
+    fn two_way_basics() {
+        let t = setup(SyncMode::TwoWay);
+        put(&t.l, "a.txt", "A");
+        put(&t.r, "sub/b.txt", "B");
+        let r = go(&t);
+        assert_eq!(r.copied, 2);
+        assert_eq!(read(&t.r, "a.txt").as_deref(), Some("A"));
+        assert_eq!(read(&t.l, "sub/b.txt").as_deref(), Some("B"));
+
+        // Nothing to do on second run.
+        assert_eq!(go(&t).copied, 0);
+
+        // Modify right, delete left.
+        put(&t.r, "a.txt", "A2");
+        fs::remove_file(abs(&t.l, "sub/b.txt")).unwrap();
+        let r = go(&t);
+        assert_eq!((r.copied, r.deleted), (1, 1));
+        assert_eq!(read(&t.l, "a.txt").as_deref(), Some("A2"));
+        assert!(read(&t.r, "sub/b.txt").is_none());
+        // Deleted file kept as a version; the (now empty) folder mirrors the left side.
+        assert!(!versions::list(&t.r, "right").is_empty());
+        assert!(t.r.join("sub").is_dir());
+
+        // Removing the folder on the left removes the empty folder on the right too.
+        put(&t.l, "c.txt", "C");
+        go(&t);
+        put(&t.l, "sub2/d.txt", "D");
+        go(&t);
+        fs::remove_dir_all(t.l.join("sub2")).unwrap();
+        let r = go(&t);
+        assert_eq!(r.deleted, 1);
+        assert!(!t.r.join("sub2").exists());
+    }
+
+    #[test]
+    fn conflict_keep_both() {
+        let t = setup(SyncMode::TwoWay);
+        put(&t.l, "doc.txt", "base");
+        go(&t);
+        put(&t.r, "doc.txt", "right edit");
+        put(&t.l, "doc.txt", "left edit!"); // newer
+        let r = go(&t);
+        assert_eq!(r.conflicts, 1);
+        assert_eq!(read(&t.l, "doc.txt").as_deref(), Some("left edit!"));
+        assert_eq!(read(&t.r, "doc.txt").as_deref(), Some("left edit!"));
+        let copies: Vec<_> = fs::read_dir(&t.l).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("conflict")).collect();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(read(&t.r, &copies[0]).as_deref(), Some("right edit"));
+        assert_eq!(go(&t).copied, 0);
+    }
+
+    #[test]
+    fn conflict_ask_then_resolve() {
+        let mut t = setup(SyncMode::TwoWay);
+        t.job.conflict = ConflictPolicy::Ask;
+        put(&t.l, "x.txt", "one");
+        put(&t.r, "x.txt", "two");
+        let r = go(&t);
+        assert_eq!(r.pending_conflicts, 1);
+        assert_eq!(read(&t.l, "x.txt").as_deref(), Some("one"));
+        let th = Throttle::new(0);
+        let c = AtomicBool::new(false);
+        let ctx = Ctx { throttle: &th, cancel: &c, parallel: 1, progress: &|_| {}, wrote: &|_| {} };
+        resolve_conflict(&t.job, &t.st, "x.txt", "right", &ctx).unwrap();
+        assert_eq!(read(&t.l, "x.txt").as_deref(), Some("two"));
+        let r = go(&t);
+        assert_eq!((r.copied, r.pending_conflicts), (0, 0));
+    }
+
+    #[test]
+    fn backup_and_mirror() {
+        let t = setup(SyncMode::Backup);
+        put(&t.l, "keep.txt", "k");
+        put(&t.l, "gone.txt", "g");
+        go(&t);
+        fs::remove_file(abs(&t.l, "gone.txt")).unwrap();
+        put(&t.r, "keep.txt", "tampered");
+        put(&t.r, "extra.txt", "x");
+        let r = go(&t);
+        assert_eq!(r.deleted, 0);
+        assert_eq!(read(&t.r, "gone.txt").as_deref(), Some("g"));
+        assert_eq!(read(&t.r, "keep.txt").as_deref(), Some("k"));
+        assert!(read(&t.l, "extra.txt").is_none());
+
+        let mut t2 = t;
+        t2.job.mode = SyncMode::Mirror;
+        let r = go(&t2);
+        assert_eq!(r.deleted, 2);
+        assert!(read(&t2.r, "gone.txt").is_none());
+        assert!(read(&t2.r, "extra.txt").is_none());
+    }
+
+    #[test]
+    fn refuses_mass_delete_when_side_empty() {
+        let t = setup(SyncMode::TwoWay);
+        put(&t.l, "a.txt", "A");
+        put(&t.l, "b.txt", "B");
+        go(&t);
+        fs::remove_file(abs(&t.l, "a.txt")).unwrap();
+        fs::remove_file(abs(&t.l, "b.txt")).unwrap();
+        let th = Throttle::new(0);
+        let c = AtomicBool::new(false);
+        let ctx = Ctx { throttle: &th, cancel: &c, parallel: 1, progress: &|_| {}, wrote: &|_| {} };
+        assert!(run(&t.job, &t.st, &ctx).is_err());
+        assert!(read(&t.r, "a.txt").is_some());
+    }
+
+    #[test]
+    fn touched_file_is_not_recopied() {
+        let t = setup(SyncMode::TwoWay);
+        put(&t.l, "a.txt", "same");
+        go(&t);
+        filetime::set_file_mtime(abs(&t.l, "a.txt"), filetime::FileTime::from_unix_time(1_000_000, 0)).unwrap();
+        let r = go(&t);
+        assert_eq!(r.copied, 0);
+        assert_eq!(go(&t).copied, 0);
+    }
+
+    #[test]
+    fn size_filter_never_deletes() {
+        let mut t = setup(SyncMode::TwoWay);
+        put(&t.l, "big.bin", "small");
+        go(&t);
+        t.job.filters.max_size_mb = 1;
+        fs::write(abs(&t.l, "big.bin"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        let r = go(&t);
+        assert_eq!((r.copied, r.deleted), (0, 0));
+        assert!(read(&t.r, "big.bin").is_some());
+    }
+}

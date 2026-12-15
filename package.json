@@ -1,0 +1,15 @@
+{
+  "name": "skink-sync",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Skink Sync - lightweight background file synchronisation",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icons": "tauri icon assets/icon-source.png -o src-tauri/icons",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

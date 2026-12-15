@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skink Sync</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topnav">
+      <div class="brand">
+        <img class="brand-full" src="brand.png" alt="Skink Sync" />
+      </div>
+      <nav class="tabs">
+        <button class="tab active" data-view="jobs">Jobs <span class="tab-badge" id="nav-jobs-badge" hidden></span></button>
+        <button class="tab" data-view="activity">Activity</button>
+        <button class="tab" data-view="settings">Settings</button>
+      </nav>
+      <div class="nav-right">
+        <button class="nav-link" id="g-pause"></button>
+        <button class="btn btn-primary" id="btn-new">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>New job
+        </button>
+      </div>
+    </header>
+
+    <main class="canvas" id="canvas">
+      <section class="view" id="view-jobs"></section>
+      <section class="view" id="view-activity" hidden></section>
+      <section class="view" id="view-settings" hidden></section>
+    </main>
+  </div>
+
+  <div class="modal-backdrop" id="modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h2 id="modal-title"></h2>
+        <button class="icon-btn" id="modal-close" aria-label="Close">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot" id="modal-foot"></div>
+    </div>
+  </div>
+
+  <div class="menu" id="menu" hidden></div>
+  <div class="toasts" id="toasts"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

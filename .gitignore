@@ -1,0 +1,15 @@
+node_modules/
+src-tauri/target/
+src-tauri/gen/
+dist/
+
+# Synology Drive sync artefacts
+@eaDir/
+#recycle/
+.SynologyWorkingDirectory/
+*.SynologyWorkingDirectory
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store
