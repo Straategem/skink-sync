@@ -255,7 +255,7 @@ function pathRow(loc, label) {
   const l = parseLoc(loc);
   if (l.remote) {
     const c = connById(l.conn);
-    return `<div class="path remote" title="${esc(locLabel(loc))}">${ICON.cloud}<span class="lbl">${label}</span><span class="p"><span class="kind-badge sm ${kindOf(c).cls}">${esc(kindOf(c).label)}</span> ${esc(c ? c.name : "Missing connection")} › ${esc(l.path || "top level")}</span></div>`;
+    return `<div class="path remote" title="${esc(locLabel(loc))}">${ICON.cloud}<span class="lbl">${label}</span><span class="p">${kindIcon(c && c.kind, "sm")} ${esc(c ? c.name : "Missing connection")} › ${esc(l.path || "top level")}</span></div>`;
   }
   return `<div class="path" data-act="open" data-path="${esc(loc)}" title="${esc(loc)}">${ICON.folder}<span class="lbl">${label}</span><span class="p">&lrm;${esc(loc)}&lrm;</span></div>`;
 }
@@ -523,6 +523,22 @@ const KINDS = {
   dropbox: { label: "Dropbox", desc: "Sign in with your Dropbox account", cls: "k-blue", oauth: true },
   onedrive: { label: "OneDrive", desc: "Personal, Work or School account", cls: "k-purple", oauth: true },
 };
+
+// Service icons: every one is drawn in a 24×24 box and shown inside the same white tile
+// (.kind-ico), so they share proportion and background everywhere.
+const KIND_ICON = {
+  gdrive: '<svg viewBox="0 0 87.3 78"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0-1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>',
+  dropbox: '<svg viewBox="0 0 24 24"><path fill="#0061FF" d="M6 1.8 0 5.6l6 3.8 6-3.8zm12 0-6 3.8 6 3.8 6-3.8zM0 13.2 6 17l6-3.8-6-3.8zm18-3.8-6 3.8 6 3.8 6-3.8zM6 18.3l6 3.9 6-3.9-6-3.8z"/></svg>',
+  onedrive: '<svg viewBox="0 0 24 24"><path fill="#0364B8" d="M14.4 15.9 19.6 11a6.4 6.4 0 0 0-11.9-2.4l.1.1z"/><path fill="#0078D4" d="M8.3 8.7A5.1 5.1 0 0 0 5.7 8 5.2 5.2 0 0 0 1.6 16.4l7.6-3.2 3.4-1.4z"/><path fill="#1490DF" d="M19.6 11.1h-.3a4.2 4.2 0 0 0-1.6.3l-3.3 1.4 3.7 4.6 6.7 1.6a4.2 4.2 0 0 0-5.2-7.9z"/><path fill="#28A8EA" d="M1.6 16.4A5.2 5.2 0 0 0 5.7 18.4h13.8a4.2 4.2 0 0 0 3.7-2.2L14.4 12.8l-3.4-1.4z"/></svg>',
+  s3: '<svg viewBox="0 0 24 24"><path fill="#E25444" d="M3.5 6.2 12 2.5l8.5 3.7-1.9 13.4c-.2 1.1-3 2-6.6 2s-6.4-.9-6.6-2z"/><ellipse cx="12" cy="6.2" rx="8.5" ry="2.6" fill="#F58536"/><path fill="#fff" opacity=".9" d="M7.6 11.5c1.3.5 2.8.7 4.4.7s3.1-.2 4.4-.7l-.2 1.5c-1.2.4-2.6.6-4.2.6s-3-.2-4.2-.6z"/></svg>',
+  webdav: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#5a2dde;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.2"/><path d="M2.8 12h18.4M12 2.8c2.5 2.6 3.7 5.6 3.7 9.2s-1.2 6.6-3.7 9.2c-2.5-2.6-3.7-5.6-3.7-9.2s1.2-6.6 3.7-9.2z"/></svg>',
+  sftp: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#0a1013;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="19" height="15" rx="3"/><path d="M6.5 8.5l3 2.5-3 2.5M11.5 14h5"/><path d="M8 21.5h8"/></svg>',
+  ftps: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#0a7ff5;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="15" height="6.5" rx="2"/><rect x="2.5" y="12" width="9" height="6.5" rx="2"/><path d="M6 6.2h.01M6 15.2h.01"/><rect x="14" y="15" width="8" height="6" rx="1.5" fill="#0a7ff5"/><path d="M15.8 15v-1.6a2.2 2.2 0 0 1 4.4 0V15"/></svg>',
+  ftp: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#8a7560;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>',
+};
+const ICON_UNKNOWN = '<svg viewBox="0 0 24 24" style="fill:none;stroke:#a8937a;stroke-width:2" stroke-linecap="round"><path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/></svg>';
+/** The service icon in its tile. size: "sm" (20px), "md" (32px) or "lg" (40px). */
+const kindIcon = (kind, size = "md") => `<span class="kind-ico ${size}" title="${esc((KINDS[kind] || {}).label || "Remote")}">${KIND_ICON[kind] || ICON_UNKNOWN}</span>`;
 ICON.cloud = '<svg viewBox="0 0 24 24"><path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/></svg>';
 ICON.server = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>';
 ICON.chev = '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>';
@@ -564,8 +580,8 @@ function renderConnectionsCard() {
       <div class="muted">Servers and cloud services Skink Sync can sync with. Passwords and sign-ins are kept in your system's secure keychain, never in Skink Sync's own files.</div>
       ${list.length ? `<div class="conn-list">${list.map((c) => `
         <div class="conn-row">
-          <span class="kind-badge ${kindOf(c).cls}">${esc(kindOf(c).label)}</span>
-          <div class="conn-main"><b>${esc(c.name)}</b><span class="muted">${esc(connHost(c))}</span></div>
+          ${kindIcon(c.kind, "md")}
+          <div class="conn-main"><b>${esc(c.name)}</b><span class="muted">${esc(kindOf(c).label)} · ${esc(connHost(c))}</span></div>
           <button class="btn btn-sm" data-conn-edit="${esc(c.id)}">${ICON.edit} Edit</button>
           <button class="btn btn-sm btn-ghost" data-conn-del="${esc(c.id)}" title="Remove connection">${ICON.trash}</button>
         </div>`).join("")}</div>`
@@ -622,7 +638,7 @@ function editConnection(existing, onSaved) {
   const body = () => `
     <div id="conn-err"></div>
     ${saved ? "" : `<div class="section"><h4>Type</h4><div class="kind-grid">${Object.entries(KINDS).map(([k, v]) => `
-      <div class="choice kind ${c.kind === k ? "sel" : ""}" data-kind="${k}"><b><span class="kind-badge ${v.cls}">${esc(v.label)}</span></b><span>${esc(v.desc)}</span></div>`).join("")}</div></div>`}
+      <div class="choice kind ${c.kind === k ? "sel" : ""}" data-kind="${k}"><b>${kindIcon(k, "lg")} ${esc(v.label)}</b><span>${esc(v.desc)}</span></div>`).join("")}</div></div>`}
     <div class="section" id="conn-fields">${c.kind ? fields() : `<div class="muted">Choose what you want to connect to.</div>`}</div>
     <div id="conn-test"></div>`;
   const foot = () => {
@@ -749,7 +765,7 @@ function renderLoc(box) {
   if (l.remote) {
     const c = connById(l.conn);
     body.innerHTML = `<div class="loc-chip ${c ? "" : "missing"}">
-        <span class="kind-badge ${kindOf(c).cls}">${esc(kindOf(c).label)}</span>
+        ${kindIcon(c && c.kind, "sm")}
         <span class="loc-text" title="${esc(locLabel(input.value))}"><b>${esc(c ? c.name : "Missing connection")}</b> › ${esc(l.path || "top level")}</span>
         <button class="btn btn-sm" data-loc="browse">Change</button>
         <button class="btn btn-sm btn-ghost" data-loc="clear" title="Use a folder on this computer instead">${ICON.x}</button>
