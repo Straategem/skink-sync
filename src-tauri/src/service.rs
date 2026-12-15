@@ -559,6 +559,26 @@ impl Service {
         }
     }
 
+    /// A job that stopped because one of its folders was unreachable (an unplugged drive, a
+    /// sleeping NAS, no network) catches up by itself once the folder is back: local folders
+    /// are checked every second (at most one attempt per 10 s), remote ones retried every 5 min.
+    fn unreachable_is_back(&self, j: &Job, last: Option<i64>, now: i64) -> bool {
+        let unreachable = self.status.lock().unwrap().get(&j.id).and_then(|s| s.error.clone()).is_some_and(|e| e.contains("is not reachable"));
+        if !unreachable || self.running.lock().unwrap().as_deref() == Some(j.id.as_str()) {
+            return false;
+        }
+        let since = last.map_or(i64::MAX, |l| now - l);
+        let mut remote = false;
+        for loc in [&j.left, &j.right] {
+            match Location::parse(loc) {
+                Location::Local(p) if !p.is_dir() => return false,
+                Location::Local(_) => {}
+                Location::Remote { .. } => remote = true,
+            }
+        }
+        since >= if remote { 300_000 } else { 10_000 }
+    }
+
     // ---------- snapshot ----------
 
     pub fn snapshot(&self) -> Snapshot {
@@ -768,7 +788,7 @@ fn ticker(me: Weak<Service>) {
                     .and_then(|t| Local.from_local_datetime(&Local::now().date_naive().and_time(t)).earliest())
                     .map(|dt| dt.timestamp_millis())
                     .is_some_and(|target| now >= target && last.is_none_or(|l| l < target));
-                if due_interval || due_daily {
+                if due_interval || due_daily || svc.unreachable_is_back(j, last, now) {
                     svc.enqueue(&j.id);
                 }
             }

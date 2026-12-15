@@ -68,7 +68,7 @@ pub fn verify(job: &Job, left: &dyn Store, right: &dyn Store, throttle: &Throttl
                     continue;
                 }
                 let ha = store::hash(left, p, cancel, left.local_root().is_none().then_some(throttle));
-                let hb = store::hash(right, p, cancel, Some(throttle));
+                let hb = store::hash(right, p, cancel, right.local_root().is_none().then_some(throttle));
                 match (ha, hb) {
                     (Ok(x), Ok(y)) if x == y => {
                         rep.matched += 1;
