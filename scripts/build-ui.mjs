@@ -11,9 +11,8 @@
 import { readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import JavaScriptObfuscator from "javascript-obfuscator";
-import CleanCSS from "clean-css";
-import { minify as minifyHtml } from "html-minifier-terser";
+// The obfuscator/minifier packages are imported lazily, only on the non-raw path below, so `--raw`
+// (dev and CI) runs with Node alone and needs no `npm install`.
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = join(root, "ui");
@@ -39,6 +38,10 @@ if (raw) {
 //    JSON field names are sent to the Rust backend and must not change.
 //  - selfDefending / debugProtection are OFF on purpose: they break under some WebViews and only
 //    annoy legitimate users; they are not worth the reliability risk here.
+const { default: JavaScriptObfuscator } = await import("javascript-obfuscator");
+const { default: CleanCSS } = await import("clean-css");
+const { minify: minifyHtml } = await import("html-minifier-terser");
+
 const js = readFileSync(join(src, "app.js"), "utf8");
 const obf = JavaScriptObfuscator.obfuscate(js, {
   compact: true,

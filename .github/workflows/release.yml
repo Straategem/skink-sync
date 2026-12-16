@@ -44,6 +44,11 @@ jobs:
 
       - run: npm ci || npm install
 
+      # ui-dist/ is gitignored (generated); the Tauri context macro needs it to exist before the
+      # engine tests compile the binary. tauri-action regenerates the obfuscated copy afterwards.
+      - name: Generate ui-dist
+        run: node scripts/build-ui.mjs --raw
+
       - name: Engine tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 

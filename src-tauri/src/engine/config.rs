@@ -145,11 +145,13 @@ pub struct Settings {
     pub start_minimized: bool,
     /// Show desktop notifications for sync problems and conflicts.
     pub notifications: bool,
+    /// Use a monochrome (greyscale) tray icon instead of the colourful one.
+    pub tray_grayscale: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false, notifications: true }
+        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false, notifications: true, tray_grayscale: false }
     }
 }
 

@@ -377,6 +377,7 @@ function renderSettings() {
       ${toggle("launch_at_login", "Launch at login", "Start automatically when you sign in.", s.launch_at_login)}
       ${toggle("start_minimized", "Start in the background", "Start without opening this window.", s.start_minimized)}
       ${toggle("notifications", "Desktop notifications", "Alert me about sync problems and conflicts.", s.notifications)}
+      ${toggle("tray_grayscale", "Greyscale tray icon", "Use a monochrome tray icon instead of the colourful one.", s.tray_grayscale)}
     </div>
     <div class="scard wide">
       <div class="scard-head"><i class="i-green">${ICON.shield}</i><h3>Privacy &amp; security</h3></div>
@@ -1436,7 +1437,7 @@ function demoBackend() {
   const now = Date.now();
   const listeners = [];
   const state = {
-    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, notifications: true },
+    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, notifications: true, tray_grayscale: false },
     running: "b",
     rate: 3_400_000,
     version: "1.0.0",

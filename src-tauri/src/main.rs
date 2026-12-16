@@ -292,6 +292,17 @@ fn open_link(url: String) -> R<()> {
     r.map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// The tray icon for the current state: a rotary-arrows badge while a job is syncing, and the plain
+/// mark otherwise; coloured, or monochrome when the user prefers a greyscale tray icon.
+fn tray_icon(syncing: bool, grey: bool) -> tauri::image::Image<'static> {
+    match (grey, syncing) {
+        (false, false) => tauri::include_image!("icons/tray-colour.png"),
+        (false, true) => tauri::include_image!("icons/tray-colour-sync.png"),
+        (true, false) => tauri::include_image!("icons/tray-grey.png"),
+        (true, true) => tauri::include_image!("icons/tray-grey-sync.png"),
+    }
+}
+
 fn tray_tooltip(snap: &Snapshot) -> String {
     if snap.settings.paused {
         return "Skink Sync — paused".into();
@@ -396,7 +407,7 @@ fn main() {
             let menu = Menu::with_items(app, &[&open, &sep1, &sync_all, &pause, &sep2, &quit])?;
             let tray_svc = svc.clone();
             TrayIconBuilder::with_id("main")
-                .icon(app.default_window_icon().cloned().expect("app icon"))
+                .icon(tray_icon(false, svc.settings().tray_grayscale))
                 .tooltip("Skink Sync")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -424,6 +435,7 @@ fn main() {
             let handle = app.handle().clone();
             let last_paused = AtomicBool::new(false);
             let last_tip = std::sync::Mutex::new(String::new());
+            let last_icon = std::sync::Mutex::new((false, svc.settings().tray_grayscale));
             let last_notified = AtomicI64::new(engine::util::now_ms());
             svc.set_emitter(Box::new(move |snap| {
                 // Announce new problems that need the user: failures and conflicts. The activity log
@@ -456,6 +468,16 @@ fn main() {
                     *lt = tip;
                 }
                 drop(lt);
+                // Swap the tray icon when a sync starts or stops, or the colour/greyscale choice changes.
+                let want = (snap.running.is_some() && !snap.settings.paused, snap.settings.tray_grayscale);
+                let mut li = last_icon.lock().unwrap();
+                if *li != want {
+                    if let Some(t) = handle.tray_by_id("main") {
+                        let _ = t.set_icon(Some(tray_icon(want.0, want.1)));
+                    }
+                    *li = want;
+                }
+                drop(li);
                 if handle.get_webview_window("main").is_some() {
                     let _ = handle.emit("snapshot", &snap);
                 }

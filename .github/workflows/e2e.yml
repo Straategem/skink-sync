@@ -31,6 +31,15 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The Tauri context macro needs ui-dist/ to exist (it is gitignored, generated at build time).
+      # --raw copies ui/ across with Node alone — no npm install needed for tests.
+      - name: Generate ui-dist
+        run: node scripts/build-ui.mjs --raw
+
       - name: Unit tests
         working-directory: src-tauri
         run: cargo test --release
