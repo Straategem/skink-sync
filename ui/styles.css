@@ -600,3 +600,11 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .tbtn.play { background: var(--ink); }
 .tbtn[disabled] { background: var(--tan); border-color: var(--tan); box-shadow: none; cursor: default; opacity: .7; }
 .tbtn[disabled]:hover { transform: none; box-shadow: none; }
+
+/* Ring shows live progress while syncing: purple (the progress colour) + a gentle pulse. */
+.ring-float.live { background: var(--purple); animation: ringPulse 1.8s ease-in-out infinite; }
+.ring-float.live small { text-transform: capitalize; }
+@keyframes ringPulse {
+  0%, 100% { box-shadow: var(--shadow); }
+  50% { box-shadow: 0 0 0 6px rgba(90, 45, 222, 0.16), var(--shadow); }
+}

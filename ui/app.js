@@ -170,12 +170,25 @@ function heroArt(o) {
     return `<i class="${j && j.enabled ? "" : "off"}" style="height:${h}%"></i>`;
   }).join("");
   const C = 2 * Math.PI * 38;
+  // The ring tracks live sync progress while any job is running, and falls back to the
+  // "jobs in sync" health figure when idle — so it moves in real time during a transfer.
+  const active = jobs.filter((j) => j.status.state === "running" && j.status.progress);
+  let ringPct = o.health, ringSub = "in sync", ringTitle = "Jobs fully in sync", ringLive = false;
+  if (active.length) {
+    let bd = 0, bt = 0, fd = 0, ft = 0, phase = "";
+    for (const j of active) { const p = j.status.progress; bd += p.bytes_done || 0; bt += p.bytes_total || 0; fd += p.done || 0; ft += p.total || 0; phase = p.phase || phase; }
+    ringLive = true;
+    ringTitle = "Live sync progress";
+    if (bt > 0) { ringPct = Math.min(100, Math.round((bd / bt) * 100)); ringSub = "syncing"; }
+    else if (ft > 0) { ringPct = Math.min(100, Math.round((fd / ft) * 100)); ringSub = (phase || "working").toLowerCase(); }
+    else { ringPct = 0; ringSub = (phase || "starting").toLowerCase(); }
+  }
   return `
     <div class="hero-art">
       <div class="shape s-purple"></div><div class="shape s-yellow"></div><div class="shape s-blue"></div>
-      <div class="ring-float" title="Jobs fully in sync">
-        <svg viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="38"/><circle class="fg" cx="42" cy="42" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - o.health / 100)}"/></svg>
-        <b>${o.health}%</b><small>in sync</small>
+      <div class="ring-float ${ringLive ? "live" : ""}" title="${ringTitle}">
+        <svg viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="38"/><circle class="fg" cx="42" cy="42" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - ringPct / 100)}"/></svg>
+        <b>${ringPct}%</b><small>${ringSub}</small>
       </div>
       <div class="overview">
         <div class="overview-head"><img class="brand-logo" src="brand-mark.png" alt="" /> Skink Sync Overview
