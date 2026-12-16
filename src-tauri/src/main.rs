@@ -5,7 +5,7 @@ mod engine;
 mod licence;
 mod service;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -13,6 +13,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 use engine::config::{Job, Settings};
 use engine::state::ConflictInfo;
@@ -318,6 +319,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             save_job,
@@ -415,11 +417,33 @@ fn main() {
                 })
                 .build(app)?;
 
+            // Desktop notifications start muted to the present: only things that happen from now on
+            // are announced, never the backlog shown at start-up. macOS needs permission once.
+            let _ = app.notification().request_permission();
             // Push every state change to the window and the tray.
             let handle = app.handle().clone();
             let last_paused = AtomicBool::new(false);
             let last_tip = std::sync::Mutex::new(String::new());
+            let last_notified = AtomicI64::new(engine::util::now_ms());
             svc.set_emitter(Box::new(move |snap| {
+                // Announce new problems that need the user: failures and conflicts. The activity log
+                // is newest-first; anything newer than the last one we announced, of a kind worth a
+                // toast, gets one — the single most recent, so a burst is one notification not ten.
+                if snap.settings.notifications {
+                    let seen = last_notified.load(Ordering::Relaxed);
+                    let fresh: Vec<&service::Activity> = snap
+                        .activity
+                        .iter()
+                        .filter(|a| a.time > seen && matches!(a.kind.as_str(), "error" | "warn"))
+                        .collect();
+                    if let Some(newest) = snap.activity.iter().map(|a| a.time).max() {
+                        last_notified.store(newest, Ordering::Relaxed);
+                    }
+                    if let Some(a) = fresh.first() {
+                        let title = if a.job.is_empty() { "Skink Sync".to_string() } else { format!("Skink Sync — {}", a.job) };
+                        let _ = handle.notification().builder().title(title).body(&a.message).show();
+                    }
+                }
                 if last_paused.swap(snap.settings.paused, Ordering::Relaxed) != snap.settings.paused {
                     let _ = pause.set_text(if snap.settings.paused { "Resume syncing" } else { "Pause syncing" });
                 }

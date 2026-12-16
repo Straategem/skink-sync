@@ -25,6 +25,10 @@ const DEBOUNCE: Duration = Duration::from_secs(2);
 /// this long after its first unsynced change.
 const MAX_WAIT: Duration = Duration::from_secs(10);
 const OWN_ECHO: Duration = Duration::from_millis(1500);
+/// How long the scheduler sleeps when there is nothing to do. Schedules are minute-granular and a
+/// watched-folder change wakes it immediately (via `unpark`), so a long idle sleep keeps the
+/// background process practically asleep — near-zero CPU and very few timer wake-ups.
+const IDLE_TICK: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Serialize, Default, Debug)]
 pub struct JobStatus {
@@ -75,6 +79,9 @@ pub struct Service {
     config: Mutex<Config>,
     config_path: PathBuf,
     state_dir: PathBuf,
+    /// Hidden per-user folder holding kept versions (one subfolder per job/side), away from the
+    /// user's own files.
+    versions_dir: PathBuf,
     status: Mutex<HashMap<String, JobStatus>>,
     queue: Mutex<VecDeque<String>>,
     cv: Condvar,
@@ -93,6 +100,9 @@ pub struct Service {
     /// Syncing only runs while this is true (an active, checked licence).
     licensed: AtomicBool,
     licence: Mutex<crate::licence::LicenceView>,
+    /// The scheduler thread, woken from its idle sleep when a watched folder changes so a change
+    /// is never left waiting. Lets the ticker sleep for seconds while idle instead of spinning.
+    ticker: Mutex<Option<std::thread::Thread>>,
 }
 
 fn new_id() -> String {
@@ -108,11 +118,13 @@ impl Service {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let state_dir = config_dir.join("state");
+        let versions_dir = config_dir.join("versions");
         let svc = Arc::new(Self {
             throttle: Throttle::new(config.settings.bandwidth_kbps * 1024),
             config: Mutex::new(config),
             config_path,
             state_dir,
+            versions_dir,
             status: Mutex::default(),
             queue: Mutex::default(),
             cv: Condvar::new(),
@@ -128,6 +140,7 @@ impl Service {
             emitter: Mutex::default(),
             licensed: AtomicBool::new(false),
             licence: Mutex::default(),
+            ticker: Mutex::default(),
         });
         let jobs = svc.config.lock().unwrap().jobs.clone();
         for j in &jobs {
@@ -186,6 +199,7 @@ impl Service {
     pub fn start(self: &Arc<Self>) {
         let jobs = self.config.lock().unwrap().jobs.clone();
         for j in &jobs {
+            self.migrate_legacy_versions(j);
             self.refresh_watcher(j);
         }
         // Catch up on anything that changed while the app was not running.
@@ -197,7 +211,16 @@ impl Service {
         let me = Arc::downgrade(self);
         std::thread::Builder::new().name("skink-worker".into()).spawn(move || worker(me)).unwrap();
         let me = Arc::downgrade(self);
-        std::thread::Builder::new().name("skink-ticker".into()).spawn(move || ticker(me)).unwrap();
+        let t = std::thread::Builder::new().name("skink-ticker".into()).spawn(move || ticker(me)).unwrap();
+        *self.ticker.lock().unwrap() = Some(t.thread().clone());
+    }
+
+    /// Wake the scheduler thread from its idle sleep (e.g. a watched folder just changed), so it
+    /// handles the change now instead of after its next timed wake-up.
+    fn wake_ticker(&self) {
+        if let Some(t) = self.ticker.lock().unwrap().as_ref() {
+            t.unpark();
+        }
     }
 
     pub fn enqueue(&self, id: &str) {
@@ -383,6 +406,8 @@ impl Service {
         self.watchers.lock().unwrap().remove(id);
         self.status.lock().unwrap().remove(id);
         let _ = fs::remove_file(self.state_path(id));
+        // The job's kept versions are no longer needed once the job is gone.
+        let _ = fs::remove_dir_all(self.versions_dir.join(id));
         self.log(&name, "info", "Job removed (files were not touched)");
         Ok(())
     }
@@ -413,10 +438,9 @@ impl Service {
     }
 
     pub fn versions(&self, id: &str) -> Result<Vec<VersionItem>, String> {
-        let job = self.job(id)?;
-        let (l, r) = self.stores(&job)?;
-        let mut v = versions::list(&*l, "left");
-        v.extend(versions::list(&*r, "right"));
+        let (vl, vr) = self.version_stores(id);
+        let mut v = versions::list(&*vl, "left");
+        v.extend(versions::list(&*vr, "right"));
         v.sort_by(|a, b| b.stamp.cmp(&a.stamp));
         v.truncate(2000);
         Ok(v)
@@ -425,12 +449,13 @@ impl Service {
     pub fn restore(&self, id: &str, side: &str, version: &str) -> Result<(), String> {
         let job = self.job(id)?;
         let (l, r) = self.stores(&job)?;
-        let st = match Side::parse(side)? {
-            Side::Left => l,
-            Side::Right => r,
+        let (vl, vr) = self.version_stores(id);
+        let (st, vstore) = match Side::parse(side)? {
+            Side::Left => (l, vl),
+            Side::Right => (r, vr),
         };
         let _g = self.run_lock.lock().unwrap();
-        let orig = versions::restore(&*st, version)?;
+        let orig = versions::restore(&*st, &*vstore, version)?;
         drop(_g);
         self.log(&job.name, "ok", format!("Restored {orig}"));
         self.enqueue(id);
@@ -448,7 +473,8 @@ impl Service {
         let wrote = |p: &Path| self.mark_own(p);
         let ctx = Ctx { throttle: &self.throttle, cancel: &cancel, parallel: 1, progress: &|_| {}, wrote: &wrote };
         let (l, r) = self.stores(&job)?;
-        sync::resolve_conflict(&job, &*l, &*r, &self.state_path(id), path, choice, &ctx)?;
+        let (vl, vr) = self.version_stores(id);
+        sync::resolve_conflict(&job, &*l, &*r, &self.state_path(id), path, choice, &ctx, &*vl, &*vr)?;
         if let Some(s) = self.status.lock().unwrap().get_mut(id) {
             s.conflicts = s.conflicts.saturating_sub(1);
         }
@@ -461,6 +487,52 @@ impl Service {
     fn stores(&self, job: &Job) -> Result<(Box<dyn Store>, Box<dyn Store>), String> {
         let conns = self.config.lock().unwrap().connections.clone();
         Ok((store::open(&job.left, &conns)?, store::open(&job.right, &conns)?))
+    }
+
+    /// Move any legacy `.skink-versions` folder (older builds kept versions beside the files) from a
+    /// job's local sides into the hidden per-user versions store, then remove it — so the user's own
+    /// folders are left clean. Runs once; after the move the old folder is gone. Remote sides are
+    /// left as they are (not shown in the user's file explorer, and moving them would mean a
+    /// download).
+    fn migrate_legacy_versions(&self, job: &Job) {
+        for (side, loc) in [("left", &job.left), ("right", &job.right)] {
+            let Location::Local(root) = Location::parse(loc) else { continue };
+            let old = root.join(versions::LEGACY_DIR);
+            if !old.is_dir() {
+                continue;
+            }
+            let dst_root = self.versions_dir.join(&job.id).join(side);
+            let mut moved = 0u32;
+            for entry in walkdir::WalkDir::new(&old).into_iter().filter_map(|e| e.ok()) {
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let Ok(rel) = entry.path().strip_prefix(&old) else { continue };
+                let dst = dst_root.join(rel);
+                if let Some(p) = dst.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                let ok = fs::rename(entry.path(), &dst).is_ok()
+                    || (fs::copy(entry.path(), &dst).is_ok() && fs::remove_file(entry.path()).is_ok());
+                if ok {
+                    moved += 1;
+                }
+            }
+            let _ = fs::remove_dir_all(&old);
+            if moved > 0 {
+                self.log(&job.name, "info", "Moved kept versions into Skink Sync's private storage, out of your folder");
+            }
+        }
+    }
+
+    /// The two local version stores for a job — a hidden folder per side under the per-user data
+    /// dir, so replaced and deleted files are kept there, never beside the user's own files.
+    fn version_stores(&self, id: &str) -> (Box<dyn Store>, Box<dyn Store>) {
+        let base = self.versions_dir.join(id);
+        (
+            Box::new(crate::engine::store::local::Local::new(base.join("left"))),
+            Box::new(crate::engine::store::local::Local::new(base.join("right"))),
+        )
     }
 
     fn connection(&self, id: &str) -> Result<Connection, String> {
@@ -484,6 +556,14 @@ impl Service {
             if !new.secret_key.is_empty() { cur.secret_key = new.secret_key; }
             if !new.refresh_token.is_empty() { cur.refresh_token = new.refresh_token; }
             secrets::save(&c.id, &cur)?;
+        }
+        // Pin an SFTP server's host key the first time we save it (trust on first use). From then on
+        // every connection checks the server still presents the same key. If the server is offline
+        // right now we simply leave it unpinned and pin on a later save.
+        if c.kind == "sftp" && c.opt("host_key").is_empty() {
+            if let Ok(fp) = crate::engine::store::sftp::server_fingerprint(&c, &secrets::load(&c.id)) {
+                c.options.insert("host_key".into(), fp);
+            }
         }
         let mut cfg = self.config.lock().unwrap();
         match cfg.connections.iter_mut().find(|x| x.id == c.id) {
@@ -545,9 +625,9 @@ impl Service {
     }
 
     /// Erase everything Skink Sync has stored on this computer: all connection logins (keychain),
-    /// the configuration (jobs, connections, settings), the licence, and per-job sync state. The
-    /// user's actual files and any kept versions beside them are left untouched. The caller should
-    /// quit the app straight after so it restarts from a clean first-run state.
+    /// the configuration (jobs, connections, settings), the licence, per-job sync state and the kept
+    /// version history (all Skink Sync's own data in the hidden data folder). The user's actual files
+    /// are left untouched. The caller should quit the app straight after so it restarts clean.
     pub fn erase_all_data(self: &Arc<Self>) -> Result<(), String> {
         let ids: Vec<String> = self.config.lock().unwrap().connections.iter().map(|c| c.id.clone()).collect();
         for id in &ids {
@@ -559,6 +639,7 @@ impl Service {
             let _ = fs::remove_file(dir.join("licence.json"));
         }
         let _ = fs::remove_dir_all(&self.state_dir);
+        let _ = fs::remove_dir_all(&self.versions_dir);
         Ok(())
     }
 
@@ -627,6 +708,7 @@ impl Service {
                 if relevant {
                     let now = Instant::now();
                     me.dirty.lock().unwrap().entry(id.clone()).and_modify(|t| t.1 = now).or_insert((now, now));
+                    me.wake_ticker();
                 }
             });
             match res {
@@ -730,7 +812,8 @@ impl Service {
         };
         let wrote = |p: &Path| self.mark_own(p);
         let ctx = Ctx { throttle: &self.throttle, cancel: &self.cancel, parallel, progress: &progress, wrote: &wrote };
-        let res = self.stores(&job).and_then(|(l, r)| sync::run(&job, &*l, &*r, &self.state_path(id), &ctx));
+        let (vl, vr) = self.version_stores(id);
+        let res = self.stores(&job).and_then(|(l, r)| sync::run(&job, &*l, &*r, &self.state_path(id), &ctx, &*vl, &*vr));
 
         let paused = self.settings().paused;
         {
@@ -759,6 +842,9 @@ impl Service {
                 let mut parts = vec![];
                 if r.copied > 0 {
                     parts.push(format!("{} copied ({} sent)", r.copied, fmt_bytes(r.bytes_transferred)));
+                }
+                if r.renamed > 0 {
+                    parts.push(format!("{} renamed", r.renamed));
                 }
                 if r.deleted > 0 {
                     parts.push(format!("{} removed", r.deleted));
@@ -814,7 +900,10 @@ fn worker(me: Weak<Service>) {
                         break Some(id);
                     }
                 }
-                let (g, t) = svc.cv.wait_timeout(q, Duration::from_secs(1)).unwrap();
+                // New work (enqueue), resume (set_paused) and licensing (set_licence) all notify the
+                // condvar, so this timeout is only a backstop — keep it long so an idle worker is
+                // practically asleep.
+                let (g, t) = svc.cv.wait_timeout(q, Duration::from_secs(30)).unwrap();
                 q = g;
                 if t.timed_out() {
                     break None;
@@ -828,34 +917,40 @@ fn worker(me: Weak<Service>) {
 }
 
 fn ticker(me: Weak<Service>) {
-    let mut tick: u64 = 0;
     let mut last_total = 0u64;
     let mut last_rate_at = Instant::now();
+    let mut last_sched = Instant::now() - Duration::from_secs(1);
     loop {
-        std::thread::sleep(Duration::from_millis(250));
         let Some(svc) = me.upgrade() else { return };
-        tick += 1;
 
-        // Debounced real-time changes.
+        // Debounced real-time changes: a watched job that has been quiet for DEBOUNCE, or busy for
+        // longer than MAX_WAIT, is ready to sync. `next_due` is how long until the soonest one that
+        // is not ready yet becomes ready — so we can sleep exactly that long instead of polling.
         let running = svc.running.lock().unwrap().clone();
-        let ready: Vec<String> = {
+        let (ready, next_due): (Vec<String>, Option<Duration>) = {
             let mut d = svc.dirty.lock().unwrap();
-            let ready: Vec<String> = d
-                .iter()
-                .filter(|(id, (first, last))| (last.elapsed() >= DEBOUNCE || first.elapsed() >= MAX_WAIT) && running.as_deref() != Some(id.as_str()))
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in &ready {
-                d.remove(id);
-            }
-            ready
+            let mut ready = vec![];
+            let mut soonest: Option<Duration> = None;
+            d.retain(|id, (first, last)| {
+                let due = last.elapsed() >= DEBOUNCE || first.elapsed() >= MAX_WAIT;
+                if due && running.as_deref() != Some(id.as_str()) {
+                    ready.push(id.clone());
+                    false
+                } else {
+                    let wait = DEBOUNCE.saturating_sub(last.elapsed()).min(MAX_WAIT.saturating_sub(first.elapsed()));
+                    soonest = Some(soonest.map_or(wait, |s| s.min(wait)));
+                    true
+                }
+            });
+            (ready, soonest)
         };
         for id in ready {
             svc.enqueue(&id);
         }
 
-        if tick % 4 == 0 {
-            // Throughput.
+        // Throughput, own-write expiry and schedules: while a job runs (for the live rate) or at
+        // most once a second otherwise.
+        if running.is_some() || last_sched.elapsed() >= Duration::from_secs(1) {
             let total = svc.throttle.total();
             let secs = last_rate_at.elapsed().as_secs_f64().max(0.001);
             let rate = ((total - last_total) as f64 / secs) as u64;
@@ -884,10 +979,22 @@ fn ticker(me: Weak<Service>) {
                     svc.enqueue(&j.id);
                 }
             }
+            last_sched = Instant::now();
         }
 
         if svc.changed.swap(false, Ordering::Relaxed) {
             svc.emit();
         }
+
+        // Sleep until the next thing is due. ~0.5 s while a job runs (live rate), the exact wait
+        // until a pending change matures, or IDLE_TICK when there is nothing on — and the watcher
+        // unparks us the instant a folder changes, so idle really is idle.
+        let sleep = if svc.running.lock().unwrap().is_some() {
+            Duration::from_millis(500)
+        } else {
+            next_due.map(|w| w.max(Duration::from_millis(50))).unwrap_or(IDLE_TICK)
+        };
+        drop(svc);
+        std::thread::park_timeout(sleep);
     }
 }

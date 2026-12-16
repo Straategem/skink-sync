@@ -143,11 +143,13 @@ pub struct Settings {
     pub paused: bool,
     pub launch_at_login: bool,
     pub start_minimized: bool,
+    /// Show desktop notifications for sync problems and conflicts.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false }
+        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false, notifications: true }
     }
 }
 

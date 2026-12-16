@@ -29,7 +29,14 @@ on **Windows, macOS and Linux**.
   restarts until resumed. This is the reliable "stop" for watched folders (e.g. OneDrive) that never
   go quiet, where a plain cancel would just re-trigger. There is also a global Pause in the hero/tray.
 - **Versioning & recovery:** replaced/deleted files are kept (configurable count and age) and can
-  be restored in one click.
+  be restored in one click. Version history lives in the hidden per-user data folder
+  (`<config>/versions/<job>/<side>`), **never beside the user's files**; it is pruned to the limits,
+  removed when a job is deleted, and migrated out of any old `.skink-versions` folder on upgrade.
+  For a backup/mirror to a *remote* destination, versions are therefore kept locally on this PC.
+- **Desktop notifications** for sync problems and unresolved conflicts (only — successful syncs stay
+  silent). On by default; Settings → Startup has a toggle. No notification for routine catch-up.
+- **Rename/move detection:** a file renamed in the same folder is a cheap move on the other side,
+  not a re-transfer — confirmed by content hash, conservative (falls back to copy+delete if unsure).
 - **Conflict handling:** keep both, newer wins, either side wins, or ask.
 - **Filters:** name patterns, folders, file size, file age.
 - **Safety:** if one side suddenly looks empty (e.g. unplugged drive) the job stops instead of
@@ -60,7 +67,7 @@ for Mac/Linux.
 | --- | --- |
 | Language | Rust (2021 edition), release profile `opt-level="s"`, LTO, stripped |
 | Desktop shell | Tauri v2 (system WebView: WebView2 / WKWebView / WebKitGTK) with tray-icon |
-| Plugins | tauri-plugin-dialog, -autostart, -single-instance |
+| Plugins | tauri-plugin-dialog, -autostart, -single-instance, -notification |
 | Sync engine | pure Rust: blake3, walkdir, notify 8, globset, filetime, chrono, serde |
 | HTTP (licence, WebDAV, S3, cloud APIs) | ureq 2 (blocking, rustls) |
 | Remote protocols | ssh2 (SFTP), suppaftp (FTP/FTPS, rustls), keyring (system keychain) |
@@ -106,8 +113,9 @@ Runtime flow: the UI calls Tauri commands (`window.__TAURI__.core.invoke`) and l
 no WebView is kept in memory.
 
 Per-user data (config dir, or `SKINK_SYNC_HOME` if set): `config.json` (settings + jobs),
-`state/<job>.json` (last synced state per job), `licence.json`. Next to synced files:
-`.skink-versions/` (kept versions) and transient `*.skinkpart` files.
+`state/<job>.json` (last synced state per job), `versions/<job>/<side>/` (kept versions, hidden from
+the user's own folders), `licence.json`. Next to synced files only: transient `*.skinkpart` files
+(and `.skink-versions/` from older builds, migrated away on first start).
 
 ## 4. Design system and branding
 
@@ -186,8 +194,8 @@ lightness and control over bandwidth.
   only in the system keychain. Settings → Privacy & security offers two wipes, both backed by Rust
   commands (`forget_logins`, `erase_all_data`): **Forget all connection logins** (removes every
   keychain secret + connection; remote jobs are disabled, local jobs keep running) and **Erase all
-  Skink Sync data** (config, jobs, licence, state + all secrets, then the app quits to restart clean;
-  the user's files and `.skink-versions` are never touched).
+  Skink Sync data** (config, jobs, licence, state, kept version history + all secrets — all Skink
+  Sync's own data — then the app quits to restart clean; the user's own files are never touched).
 - **Anti-reverse-engineering:** release binary is stripped + LTO (no `panic=abort` on purpose — it
   would turn a worker panic into a full crash of the background app). The embedded UI ships obfuscated
   (`ui-dist/`), and the licence-proxy URL is XOR-obfuscated by `build.rs` so it isn't plain text in
@@ -197,8 +205,14 @@ lightness and control over bandwidth.
 - **Placeholders still to fill** (build-time env vars or constants in `src-tauri/src/licence.rs`):
   `SKINK_LICENCE_API` (proxy URL), `SKINK_CHECKOUT_URL` (Creem checkout link for the free product),
   `SKINK_SUPPORT_EMAIL`.
+- **SFTP host-key pinning:** a server's host key is pinned (trust on first use) when the connection
+  is saved; every later connection refuses to sign in if the key has changed. Stored in the
+  connection's `host_key` option.
+- **Micro footprint:** the background scheduler sleeps for seconds when idle and is woken instantly
+  by the file watcher (no fixed polling); idle CPU is effectively zero and idle RAM ~15–30 MB. Keep
+  it this way — don't reintroduce fixed-interval polling loops.
 - **Not built yet / roadmap:** live change notifications from servers/cloud (they are polled);
-  SFTP host-key pinning; encrypted SFTP private keys on Windows (only unencrypted PEM works);
-  rename/move detection (a rename is
-  currently delete + copy); desktop notifications; code signing for Windows/macOS installers.
+  encrypted SFTP private keys on Windows (libssh2 + WinCNG reads only unencrypted RSA PEM — full
+  support needs a pure-Rust SSH stack such as `russh`, a deliberate follow-up); code signing for
+  Windows/macOS installers.
 - Installers are unsigned for now: Windows SmartScreen and macOS Gatekeeper will warn.

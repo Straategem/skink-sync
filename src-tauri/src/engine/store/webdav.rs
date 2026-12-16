@@ -809,11 +809,12 @@ pub(crate) mod live_tests {
         let job = Job { id: "live".into(), left: l.display().to_string(), right: "remote://live/test".into(), mode: SyncMode::TwoWay, ..Default::default() };
         let state = d.path().join("state.json");
         let local = Local::new(&l);
+        let (vl, vr) = (Local::new(d.path().join("vl")), Local::new(d.path().join("vr")));
         let go = || -> RunReport {
             let th = Throttle::new(0);
             let c = AtomicBool::new(false);
             let ctx = Ctx { throttle: &th, cancel: &c, parallel: 4, progress: &|_| {}, wrote: &|_| {} };
-            let r = run(&job, &local, remote, &state, &ctx).unwrap();
+            let r = run(&job, &local, remote, &state, &ctx, &vl, &vr).unwrap();
             assert!(r.errors.is_empty(), "{:?}", r.errors);
             r
         };
@@ -840,7 +841,7 @@ pub(crate) mod live_tests {
         assert_eq!(r.deleted, 2);
         assert!(remote.stat("a.txt").unwrap().is_none());
         assert!(!l.join("from remote").join("r.txt").exists());
-        assert!(!crate::engine::versions::list(remote, "right").is_empty());
+        assert!(!crate::engine::versions::list(&vr, "right").is_empty());
         let r = go();
         assert_eq!((r.copied, r.deleted), (0, 0));
     }

@@ -73,6 +73,12 @@ Make two empty folders, `A` and `B`.
 - [ ] Edit the same file on both sides before it syncs. A conflict appears; nothing is lost.
 - [ ] Backup job: delete in A, file stays in B. Mirror job: a stray file in B is removed.
 - [ ] Restore an old version from the job's ⋯ menu.
+- [ ] **Versions are hidden:** after a replace/delete with versioning on, **no `.skink-versions`
+      folder appears in A or B** — versions live in the app's data folder. Deleting the job removes them.
+- [ ] **Upgrade migration:** if the folder had a `.skink-versions` from an older build, it is moved
+      into the app's data folder and gone from A/B after the first start.
+- [ ] **Rename:** rename a large file inside a folder in A. B shows it renamed; the activity log says
+      "renamed" and the bytes-sent figure is ~0 (no re-transfer).
 - [ ] Copy a 2 GB file with the limit at 1 MB/s. The system's network/disk monitor shows ~1 MB/s.
 - [ ] Rename B while syncing. The job stops with an error; **nothing is deleted in A**.
 - [ ] Quit, change files in A, start again. It catches up.
@@ -81,6 +87,9 @@ Make two empty folders, `A` and `B`.
 - [ ] Add an SFTP, FTP/FTPS, WebDAV and S3 connection; **Test connection** says Connected.
 - [ ] Browse folders, create a folder, pick it for a job, sync both ways.
 - [ ] Passwords are not in `config.json` (they live in the system keychain).
+- [ ] **SFTP host key is pinned:** a saved SFTP connection has a `host_key` in its options. Point it
+      at a server presenting a different key (or regenerate the test server's key) → sign-in is
+      refused with a "identity has changed" message, and no password is sent.
 
 **App**
 - [ ] First open: the whole page is visible without scrolling the window.
@@ -88,7 +97,12 @@ Make two empty folders, `A` and `B`.
 - [ ] Launching a second copy brings the first window forward instead.
 - [ ] Launch at login works after a restart.
 - [ ] Report Bug and Support open the email app.
+- [ ] **Notifications:** a sync error or an unresolved conflict raises a desktop notification; a
+      normal successful sync is silent; turning off Settings → **Desktop notifications** stops them.
 - [ ] Idle memory stays under ~40 MB with the window closed.
+- [ ] **Micro footprint:** with everything in sync and the window closed, idle CPU is ~0% over a
+      minute (Task Manager / Activity Monitor), and a change in a watched folder still syncs within
+      a few seconds (the scheduler wakes on the change, it is not polling).
 
 ---
 
@@ -139,3 +153,29 @@ macOS-specific things to watch:
 - **Menu bar:** the tray icon sits in the menu bar; ✕ hides the Dock icon; the app keeps running.
 - **iCloud "Optimise Mac Storage":** files that are only in iCloud (not downloaded) must not be copied as empty files.
 - **Sleep:** close the lid mid-sync, reopen; the copy resumes.
+
+---
+
+## Code signing (when ready)
+
+Installers are unsigned today, so Windows SmartScreen and macOS Gatekeeper warn. The release
+workflow is already wired to sign automatically once the certificates exist — until then nothing
+changes.
+
+**macOS** (needs an Apple Developer account, $99/year): add these repository secrets (Settings →
+Secrets and variables → Actions). `tauri-action` picks them up and signs + notarises the `.dmg`:
+
+| Secret | What |
+| --- | --- |
+| `APPLE_CERTIFICATE` | base64 of the "Developer ID Application" `.p12` |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Your Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_PASSWORD` | Apple ID + an app-specific password, for notarisation |
+| `APPLE_TEAM_ID` | the 10-character team id |
+
+**Windows** (needs a code-signing certificate — OV is cheaper, EV avoids the SmartScreen warming-up
+period; or Azure Trusted Signing, ~$10/month): set `bundle.windows.certificateThumbprint` (and a
+timestamp URL) in `src-tauri/tauri.conf.json`, or a `signCommand` for cloud signing. No workflow
+change is needed; the runner must have the certificate available.
+
+After adding either, run the **Build installers** workflow and confirm the download no longer warns.

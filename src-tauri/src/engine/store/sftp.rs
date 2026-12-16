@@ -200,6 +200,17 @@ struct Cfg {
     user: String,
     password: String,
     key_file: String,
+    /// Pinned server host-key fingerprint ("SHA256:…"). Empty = not pinned yet (trust on first use).
+    host_key: String,
+}
+
+/// OpenSSH-style fingerprint of a server host key: `SHA256:` + base64 (no padding) of the key's
+/// SHA-256. This is what you compare to pin a server and catch a key that has changed under you.
+pub(super) fn fingerprint(key: &[u8]) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(key);
+    format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest))
 }
 
 /// Answers every keyboard-interactive prompt with the password (servers that only offer
@@ -229,9 +240,21 @@ fn connect(c: &Cfg) -> Result<Sess, String> {
     // libssh2 switches the socket to non-blocking and applies this to every blocking call.
     ssh.set_timeout(IO_TIMEOUT.as_millis() as u32);
     ssh.handshake().map_err(|e| format!("Could not start a secure session with {at} ({})", e.message()))?;
-    // TODO(host keys): verify `ssh.host_key()` against a fingerprint pinned on first connect
-    // (trust on first use, stored with the connection) and refuse on mismatch. Until then any
-    // host key is accepted.
+
+    // Host-key pinning (trust on first use): the server's key is remembered the first time the
+    // connection is saved; if it ever differs, refuse — the server was reinstalled, or something is
+    // impersonating it. We never sign in (never send the password or key) to a server we can't trust.
+    if !c.host_key.is_empty() {
+        let got = ssh.host_key().map(|(k, _)| fingerprint(k));
+        if got.as_deref() != Some(c.host_key.as_str()) {
+            return Err(format!(
+                "The identity of {at} has changed since this connection was saved. Expected {}, got {}. \
+                 If the server was deliberately rebuilt, remove and re-add the connection; otherwise do not continue.",
+                c.host_key,
+                got.as_deref().unwrap_or("no key")
+            ));
+        }
+    }
 
     let user = c.user.as_str();
     if !c.key_file.is_empty() {
@@ -276,14 +299,31 @@ fn connect(c: &Cfg) -> Result<Sess, String> {
     Ok(Sess { sftp, _ssh: ssh })
 }
 
-pub fn open(c: &Connection, s: &Secret, path: &str) -> Result<Box<dyn Store>, String> {
-    let cfg = Cfg {
+fn cfg_of(c: &Connection, s: &Secret) -> Cfg {
+    Cfg {
         host: c.host.clone(),
         port: if c.port == 0 { 22 } else { c.port },
         user: c.username.clone(),
         password: s.password.clone(),
         key_file: c.opt("key_file").trim().to_string(),
-    };
+        host_key: c.opt("host_key").trim().to_string(),
+    }
+}
+
+/// Connect far enough to read the server's host-key fingerprint, for pinning a new connection.
+/// No sign-in happens, so it works before any password/key is confirmed.
+pub fn server_fingerprint(c: &Connection, s: &Secret) -> Result<String, String> {
+    let cfg = cfg_of(c, s);
+    let tcp = tcp_connect(&cfg.host, cfg.port)?;
+    let mut ssh = Session::new().map_err(|e| format!("Could not start SSH: {}", e.message()))?;
+    ssh.set_tcp_stream(tcp);
+    ssh.set_timeout(IO_TIMEOUT.as_millis() as u32);
+    ssh.handshake().map_err(|e| format!("Could not reach {}:{} ({})", cfg.host, cfg.port, e.message()))?;
+    ssh.host_key().map(|(k, _)| fingerprint(k)).ok_or_else(|| "The server did not present a host key".to_string())
+}
+
+pub fn open(c: &Connection, s: &Secret, path: &str) -> Result<Box<dyn Store>, String> {
+    let cfg = cfg_of(c, s);
     Ok(Box::new(Sftp {
         label: format!("{} (SFTP) /{}", c.name, path.trim_matches('/')),
         root: path.trim_matches('/').to_string(),
@@ -921,12 +961,14 @@ pub(super) mod tests {
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 4, progress: &|_| {}, wrote: &|_| {} };
         let local = Local::new(&l);
-        let rep = run(&job, &local, &*r, &st, &ctx).unwrap();
+        let vdir = tempfile::tempdir().unwrap();
+        let (vl, vr) = (Local::new(vdir.path().join("vl")), Local::new(vdir.path().join("vr")));
+        let rep = run(&job, &local, &*r, &st, &ctx, &vl, &vr).unwrap();
         assert!(rep.errors.is_empty(), "{:?}", rep.errors);
         assert_eq!(rep.copied, 4);
         assert_eq!(std::fs::read(l.join("from-remote").join("three.txt")).unwrap(), b"three");
         assert_eq!(read_all(&*r, "nested/deep/two.txt"), b"two");
-        let rep = run(&job, &local, &*r, &st, &ctx).unwrap();
+        let rep = run(&job, &local, &*r, &st, &ctx, &vl, &vr).unwrap();
         assert!(rep.errors.is_empty(), "{:?}", rep.errors);
         assert_eq!(rep.copied, 0, "second run must copy nothing");
         // A local edit travels; a remote deletion travels.
@@ -934,12 +976,12 @@ pub(super) mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         put("one.txt", b"one, edited");
         r.delete("nested/deep/two.txt").unwrap();
-        let rep = run(&job, &local, &*r, &st, &ctx).unwrap();
+        let rep = run(&job, &local, &*r, &st, &ctx, &vl, &vr).unwrap();
         assert!(rep.errors.is_empty(), "{:?}", rep.errors);
         assert_eq!((rep.copied, rep.deleted), (1, 1));
         assert_eq!(read_all(&*r, "one.txt"), b"one, edited");
         assert!(!l.join("nested").join("deep").join("two.txt").exists());
-        assert_eq!(run(&job, &local, &*r, &st, &ctx).unwrap().copied, 0);
+        assert_eq!(run(&job, &local, &*r, &st, &ctx, &vl, &vr).unwrap().copied, 0);
 
         // Clean up.
         lap("Clean up.");

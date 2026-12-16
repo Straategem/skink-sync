@@ -51,6 +51,9 @@ impl Side {
 pub enum Op {
     Copy { from: Side, path: String },
     Delete { side: Side, path: String },
+    /// A file renamed on one side: move it on `side` (where the old name still lives) instead of
+    /// re-copying the whole file and deleting the old one. Content is known to be identical.
+    Rename { side: Side, from: String, to: String },
     /// Both sides already hold the same content: just remember it.
     Record { path: String, rec: Record },
     Forget { path: String },
@@ -66,6 +69,7 @@ pub struct RunReport {
     pub files: u64,
     pub copied: u32,
     pub deleted: u32,
+    pub renamed: u32,
     pub bytes_transferred: u64,
     pub bytes_copied: u64,
     pub verified: u32,
@@ -269,6 +273,9 @@ struct Exec<'a> {
     job: &'a Job,
     left: &'a dyn Store,
     right: &'a dyn Store,
+    /// Where kept versions for each side are written (a hidden local folder, not beside the files).
+    vleft: &'a dyn Store,
+    vright: &'a dyn Store,
     ctx: &'a Ctx<'a>,
     state: Mutex<BaseState>,
     report: Mutex<RunReport>,
@@ -286,6 +293,14 @@ impl Exec<'_> {
         match s {
             Side::Left => self.left,
             Side::Right => self.right,
+        }
+    }
+
+    /// The versions store for a side (where replaced/deleted files are kept).
+    fn vstore(&self, s: Side) -> &dyn Store {
+        match s {
+            Side::Left => self.vleft,
+            Side::Right => self.vright,
         }
     }
 
@@ -319,7 +334,7 @@ impl Exec<'_> {
         let mut moved = None;
         if self.job.versioning.enabled && dst_s.stat(dst_rel)?.is_some() {
             let in_place = locals.map_or(false, |(_, d)| will_delta(&abs(d, dst_rel), size, self.job.delta));
-            moved = versions::preserve(dst_s, dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
+            moved = versions::preserve(dst_s, self.vstore(to), dst_rel, in_place).map_err(|e| format!("cannot keep previous version: {e}"))?;
         }
         self.wrote(to, dst_rel);
         let progress = |n: u64| {
@@ -345,7 +360,7 @@ impl Exec<'_> {
                 // The old copy was moved into the version history; the new one never arrived
                 // (source locked, connection lost, cancelled…). Put the old one back.
                 if let Some(v) = &moved {
-                    versions::undo_preserve(dst_s, dst_rel, v);
+                    versions::undo_preserve(dst_s, self.vstore(to), dst_rel, v);
                 }
                 return Err(e);
             }
@@ -371,7 +386,7 @@ impl Exec<'_> {
         if st.stat(path)?.is_some() {
             self.wrote(side, path);
             if self.job.versioning.enabled {
-                versions::preserve(st, path, false)?;
+                versions::preserve(st, self.vstore(side), path, false)?;
             } else {
                 st.delete(path)?;
             }
@@ -391,6 +406,29 @@ impl Exec<'_> {
         }
         self.state.lock().unwrap().records.remove(path);
         self.report.lock().unwrap().deleted += 1;
+        Ok(())
+    }
+
+    /// Apply a detected rename: the file still lives under its old name on `side`, so move it there
+    /// to its new name — a cheap local/server-side rename, no content transfer — and record the new
+    /// name on both sides. The other side already holds the new name (that is where the user renamed
+    /// it). Content is identical, so no version is kept.
+    fn do_rename(&self, side: Side, from: &str, to: &str) -> Result<(), String> {
+        let st = self.store(side);
+        self.wrote(side, from);
+        self.wrote(side, to);
+        st.rename(from, to).map_err(|e| format!("cannot rename {from} to {to}: {e}"))?;
+        self.wrote(side, to);
+        let lm = self.left.stat(to)?.map(|m| m.mtime).unwrap_or(0);
+        let rm = self.right.stat(to)?.map(|m| m.mtime).unwrap_or(0);
+        let mut state = self.state.lock().unwrap();
+        let rec = match state.records.remove(from) {
+            Some(r) => Record { lm, rm, ..r },
+            None => Record { size: 0, hash: String::new(), lm, rm },
+        };
+        state.records.insert(to.to_string(), rec);
+        drop(state);
+        self.report.lock().unwrap().renamed += 1;
         Ok(())
     }
 
@@ -428,6 +466,7 @@ impl Exec<'_> {
         match op {
             Op::Copy { from, path } => self.copy(*from, path, None),
             Op::Delete { side, path } => self.delete(*side, path),
+            Op::Rename { side, from, to } => self.do_rename(*side, from, to),
             Op::Record { path, rec } => {
                 self.state.lock().unwrap().records.insert(path.clone(), rec.clone());
                 Ok(())
@@ -494,6 +533,7 @@ impl Exec<'_> {
 fn op_path(op: &Op) -> &str {
     match op {
         Op::Copy { path, .. } | Op::Delete { path, .. } | Op::Record { path, .. } | Op::Forget { path } | Op::KeepBoth { path } => path,
+        Op::Rename { to, .. } => to,
         Op::Conflict { info } => &info.path,
     }
 }
@@ -520,7 +560,69 @@ pub fn validate_roots(job: &Job) -> Result<(), String> {
 }
 
 /// Run one job end to end.
-pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx) -> Result<RunReport, String> {
+/// Spot files that were renamed rather than created-and-deleted, and turn the copy+delete pair into
+/// a single rename on the side that still holds the old name — so a renamed 10 GB file is a cheap
+/// metadata move, not a re-transfer. Deliberately conservative: identical recorded content, the same
+/// folder, the new file on a local side (so confirming the match is a cheap local read, never a
+/// download), and an unambiguous one-to-one pairing. Anything uncertain keeps the ordinary copy +
+/// delete, because moving the wrong file would lose data.
+fn detect_renames(ops: Vec<Op>, base: &BaseState, left: &dyn Store, right: &dyn Store, ctx: &Ctx) -> Vec<Op> {
+    let store = |s: Side| -> &dyn Store {
+        match s {
+            Side::Left => left,
+            Side::Right => right,
+        }
+    };
+    // Deletions of previously-synced files, grouped by (side that still holds them, folder, size).
+    let mut by_bucket: HashMap<(Side, String, u64), Vec<usize>> = HashMap::new();
+    for (j, op) in ops.iter().enumerate() {
+        if let Op::Delete { side, path } = op {
+            if let Some(rec) = base.records.get(path) {
+                by_bucket.entry((*side, store::parent(path).to_string(), rec.size)).or_default().push(j);
+            }
+        }
+    }
+    let mut used = vec![false; ops.len()];
+    let mut renames: Vec<Op> = vec![];
+    for (i, op) in ops.iter().enumerate() {
+        let Op::Copy { from, path: b } = op else { continue };
+        let from = *from;
+        // Only a genuinely new file (not previously synced) on a local side we can hash cheaply.
+        if base.records.contains_key(b) || store(from).local_root().is_none() {
+            continue;
+        }
+        let Ok(Some(meta)) = store(from).stat(b) else { continue };
+        let del_side = from.other();
+        let Some(bucket) = by_bucket.get(&(del_side, store::parent(b).to_string(), meta.size)) else { continue };
+        let cands: Vec<usize> = bucket.iter().copied().filter(|&j| !used[j]).collect();
+        if cands.is_empty() {
+            continue;
+        }
+        // Confirm identical content before moving anything.
+        let Ok(hash) = store::hash(store(from), b, ctx.cancel, None) else { continue };
+        let matches: Vec<usize> = cands
+            .into_iter()
+            .filter(|&j| matches!(&ops[j], Op::Delete { path, .. } if base.records.get(path).is_some_and(|r| r.hash == hash)))
+            .collect();
+        if matches.len() != 1 {
+            continue; // ambiguous — play safe
+        }
+        let j = matches[0];
+        let Op::Delete { path: a, .. } = &ops[j] else { continue };
+        used[i] = true;
+        used[j] = true;
+        renames.push(Op::Rename { side: del_side, from: a.clone(), to: b.clone() });
+    }
+    if renames.is_empty() {
+        return ops;
+    }
+    let mut out: Vec<Op> = ops.into_iter().enumerate().filter(|(k, _)| !used[*k]).map(|(_, op)| op).collect();
+    out.extend(renames);
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx, vleft: &dyn Store, vright: &dyn Store) -> Result<RunReport, String> {
     let started = now_ms();
     validate_roots(job)?;
     let filters = Compiled::new(&job.filters)?;
@@ -556,6 +658,8 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
     progress("Comparing", ls.files.len() + rs.files.len());
     let mut planner = Planner { job, left, right, ls: &ls, rs: &rs, base: &base, cancel: ctx.cancel, hashes: HashMap::new() };
     let ops = planner.plan()?;
+    // Turn whole-file copy+delete pairs that are really renames into cheap moves.
+    let ops = detect_renames(ops, &base, left, right, ctx);
     let files = ls.files.len().max(rs.files.len()) as u64;
 
     // Stage 3: synchronise. Deletions first, so folder clean-up cannot race new copies.
@@ -573,6 +677,8 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
         job,
         left,
         right,
+        vleft,
+        vright,
         ctx,
         state: Mutex::new(base),
         report: Mutex::new(RunReport { started, files, ..Default::default() }),
@@ -589,8 +695,8 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
     exec.run_all(&rest);
 
     if job.versioning.enabled {
-        versions::prune(left, job.versioning.keep, job.versioning.max_age_days);
-        versions::prune(right, job.versioning.keep, job.versioning.max_age_days);
+        versions::prune(vleft, job.versioning.keep, job.versioning.max_age_days);
+        versions::prune(vright, job.versioning.keep, job.versioning.max_age_days);
     }
 
     let mut state = exec.state.into_inner().unwrap();
@@ -604,13 +710,16 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
 }
 
 /// Apply the user's choice for a conflict left for them ("left", "right" or "both").
-pub fn resolve_conflict(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, path: &str, choice: &str, ctx: &Ctx) -> Result<(), String> {
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_conflict(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, path: &str, choice: &str, ctx: &Ctx, vleft: &dyn Store, vright: &dyn Store) -> Result<(), String> {
     validate_roots(job)?;
     let mut base = BaseState::load(state_path);
     let exec = Exec {
         job,
         left,
         right,
+        vleft,
+        vright,
         ctx,
         state: Mutex::new(std::mem::take(&mut base)),
         report: Mutex::new(RunReport::default()),
@@ -647,6 +756,8 @@ mod tests {
         _d: tempfile::TempDir,
         l: PathBuf,
         r: PathBuf,
+        vl: PathBuf,
+        vr: PathBuf,
         st: PathBuf,
         job: Job,
     }
@@ -663,14 +774,15 @@ mod tests {
             mode,
             ..Default::default()
         };
-        T { st: d.path().join("state.json"), _d: d, l, r, job }
+        let (vl, vr) = (d.path().join("vL"), d.path().join("vR"));
+        T { st: d.path().join("state.json"), vl, vr, _d: d, l, r, job }
     }
 
     fn go(t: &T) -> RunReport {
         let th = Throttle::new(0);
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 2, progress: &|_| {}, wrote: &|_| {} };
-        run(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx).unwrap()
+        run(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx, &Local::new(&t.vl), &Local::new(&t.vr)).unwrap()
     }
 
     fn put(root: &Path, rel: &str, s: &str) {
@@ -683,6 +795,42 @@ mod tests {
 
     fn read(root: &Path, rel: &str) -> Option<String> {
         fs::read_to_string(abs(root, rel)).ok()
+    }
+
+    #[test]
+    fn rename_is_a_move_not_a_recopy() {
+        let t = setup(SyncMode::TwoWay);
+        put(&t.l, "dir/big.txt", "lots of identical content here");
+        go(&t); // both sides now hold dir/big.txt, and it is recorded
+        assert_eq!(read(&t.r, "dir/big.txt").as_deref(), Some("lots of identical content here"));
+
+        // Rename it on the left; the right still holds the old name.
+        fs::rename(abs(&t.l, "dir/big.txt"), abs(&t.l, "dir/renamed.txt")).unwrap();
+        let r = go(&t);
+        assert_eq!(r.renamed, 1, "should be seen as a rename");
+        assert_eq!(r.copied, 0, "content must not be re-copied");
+        assert_eq!(r.bytes_transferred, 0, "no bytes should move");
+        assert_eq!(read(&t.r, "dir/renamed.txt").as_deref(), Some("lots of identical content here"));
+        assert!(read(&t.r, "dir/big.txt").is_none());
+
+        // Settled afterwards.
+        let r = go(&t);
+        assert_eq!((r.copied, r.deleted, r.renamed), (0, 0, 0));
+    }
+
+    #[test]
+    fn two_different_files_are_not_mistaken_for_a_rename() {
+        let t = setup(SyncMode::TwoWay);
+        put(&t.l, "a.txt", "aaaa");
+        put(&t.l, "b.txt", "bbbb");
+        go(&t);
+        // Delete a, create c with different content: not a rename.
+        fs::remove_file(abs(&t.l, "a.txt")).unwrap();
+        put(&t.l, "c.txt", "cccc");
+        let r = go(&t);
+        assert_eq!(r.renamed, 0);
+        assert!(read(&t.r, "a.txt").is_none());
+        assert_eq!(read(&t.r, "c.txt").as_deref(), Some("cccc"));
     }
 
     #[test]
@@ -706,7 +854,7 @@ mod tests {
         assert_eq!(read(&t.l, "a.txt").as_deref(), Some("A2"));
         assert!(read(&t.r, "sub/b.txt").is_none());
         // Deleted file kept as a version; the (now empty) folder mirrors the left side.
-        assert!(!versions::list(&Local::new(&t.r), "right").is_empty());
+        assert!(!versions::list(&Local::new(&t.vr), "right").is_empty());
         assert!(t.r.join("sub").is_dir());
 
         // Removing the folder on the left removes the empty folder on the right too.
@@ -749,7 +897,7 @@ mod tests {
         let th = Throttle::new(0);
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 1, progress: &|_| {}, wrote: &|_| {} };
-        resolve_conflict(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, "x.txt", "right", &ctx).unwrap();
+        resolve_conflict(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, "x.txt", "right", &ctx, &Local::new(&t.vl), &Local::new(&t.vr)).unwrap();
         assert_eq!(read(&t.l, "x.txt").as_deref(), Some("two"));
         let r = go(&t);
         assert_eq!((r.copied, r.pending_conflicts), (0, 0));
@@ -789,7 +937,7 @@ mod tests {
         let th = Throttle::new(0);
         let c = AtomicBool::new(false);
         let ctx = Ctx { throttle: &th, cancel: &c, parallel: 1, progress: &|_| {}, wrote: &|_| {} };
-        assert!(run(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx).is_err());
+        assert!(run(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx, &Local::new(&t.vl), &Local::new(&t.vr)).is_err());
         assert!(read(&t.r, "a.txt").is_some());
     }
 

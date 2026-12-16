@@ -37,6 +37,8 @@ const MB: u64 = 1 << 20;
 struct Bed {
     a: PathBuf,
     b: PathBuf,
+    va: PathBuf,
+    vb: PathBuf,
     state: PathBuf,
     job: Job,
     name: &'static str,
@@ -54,14 +56,18 @@ impl Bed {
         }
         let state = PathBuf::from(&base_a).join(format!("{name}-state.json"));
         let _ = fs::remove_file(&state);
+        let (va, vb) = (PathBuf::from(&base_a).join(format!("{name}-vA")), PathBuf::from(&base_a).join(format!("{name}-vB")));
+        for d in [&va, &vb] {
+            let _ = fs::remove_dir_all(d);
+        }
         let job = Job { id: name.into(), name: name.into(), left: a.display().to_string(), right: b.display().to_string(), mode, ..Default::default() };
-        Some(Bed { a, b, state, job, name })
+        Some(Bed { a, b, va, vb, state, job, name })
     }
 
     fn run_with(&self, throttle: &Throttle, cancel: &AtomicBool, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<RunReport, String> {
         let progress = |p: &super::sync::Progress| on_bytes(p.bytes_done);
         let ctx = Ctx { throttle, cancel, parallel: 4, progress: &progress, wrote: &|_| {} };
-        run(&self.job, &Local::new(&self.a), &Local::new(&self.b), &self.state, &ctx)
+        run(&self.job, &Local::new(&self.a), &Local::new(&self.b), &self.state, &ctx, &Local::new(&self.va), &Local::new(&self.vb))
     }
 
     fn go(&self) -> RunReport {
@@ -340,7 +346,7 @@ fn e2e_large_file_delta() {
     assert!(r.bytes_transferred <= 2 * MB, "delta wrote {} bytes", r.bytes_transferred);
     assert!(same_file(&p, &t.b.join("Video project.mp4")));
     // Previous version kept, and restorable.
-    let v = versions::list(&Local::new(&t.b), "right");
+    let v = versions::list(&Local::new(&t.vb), "right");
     assert_eq!(v.len(), 1);
     t.done();
 }
@@ -410,13 +416,13 @@ fn e2e_conflicts() {
             ConflictPolicy::PreferNewer => {
                 assert_eq!(lb, "edited on A (newer)");
                 // The older edit survives as a version.
-                assert_eq!(versions::list(&Local::new(&t.b), "right").len(), 1);
+                assert_eq!(versions::list(&Local::new(&t.vb), "right").len(), 1);
             }
             ConflictPolicy::Ask => {
                 assert_eq!(r.pending_conflicts, 1);
                 assert_eq!((la.as_str(), lb.as_str()), ("edited on A (newer)", "edited on B"), "nothing may change until the user decides");
                 let ctx = Ctx { throttle: &Throttle::new(0), cancel: &AtomicBool::new(false), parallel: 1, progress: &|_| {}, wrote: &|_| {} };
-                resolve_conflict(&t.job, &Local::new(&t.a), &Local::new(&t.b), &t.state, "Plan.docx", "right", &ctx).unwrap();
+                resolve_conflict(&t.job, &Local::new(&t.a), &Local::new(&t.b), &t.state, "Plan.docx", "right", &ctx, &Local::new(&t.va), &Local::new(&t.vb)).unwrap();
                 assert_eq!(fs::read_to_string(t.a.join("Plan.docx")).unwrap(), "edited on B");
             }
             _ => unreachable!(),
@@ -442,9 +448,9 @@ fn e2e_deletes_versions_and_safety() {
     assert_eq!(r.deleted, 2);
     assert!(!t.b.join("Docs/Folder 3").exists(), "empty folder should be removed too");
     assert!(!t.a.join("Docs/Folder 4/note.txt").exists());
-    let v = versions::list(&Local::new(&t.b), "right");
+    let v = versions::list(&Local::new(&t.vb), "right");
     assert_eq!(v.len(), 1);
-    let restored = versions::restore(&Local::new(&t.b), &v[0].version).unwrap();
+    let restored = versions::restore(&Local::new(&t.b), &Local::new(&t.vb), &v[0].version).unwrap();
     assert_eq!(restored, "Docs/Folder 3/note.txt");
     let r = t.go();
     assert_eq!(r.copied, 1, "restored file syncs back");
