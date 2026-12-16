@@ -22,6 +22,7 @@ pub mod sftp;
 pub mod ftp;
 pub mod webdav;
 pub mod s3;
+pub mod imap;
 pub mod oauth;
 pub mod gdrive;
 pub mod dropbox;
@@ -270,6 +271,7 @@ pub fn open_remote(c: &Connection, path: &str) -> Result<Box<dyn Store>, String>
         "ftp" | "ftps" => ftp::open(c, &secret, &path),
         "webdav" => webdav::open(c, &secret, &path),
         "s3" => s3::open(c, &secret, &path),
+        "imap" => imap::open(c, &secret, &path),
         "gdrive" => gdrive::open(c, &secret, &path),
         "dropbox" => dropbox::open(c, &secret, &path),
         "onedrive" => onedrive::open(c, &secret, &path),

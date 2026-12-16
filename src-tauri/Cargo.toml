@@ -35,6 +35,10 @@ percent-encoding = "2"
 suppaftp = { version = "13", default-features = false, features = ["rustls-ring", "deprecated"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+# IMAP (email sync): the stable 2.x line, with native-tls. `vendored` bundles OpenSSL on Linux (a
+# no-op on Windows/macOS, which use the OS TLS) so CI needs no system OpenSSL — as with ssh2.
+imap = "2"
+native-tls = { version = "0.2", features = ["vendored"] }
 
 # SFTP: libssh2 uses Windows' own crypto (WinCNG); elsewhere a vendored OpenSSL so CI needs none.
 [target.'cfg(windows)'.dependencies]

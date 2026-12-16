@@ -30,7 +30,9 @@ checksum verification, versioning and a user-chosen bandwidth limit.
 
 Any folder the operating system can open: local disks, external drives, network shares / NAS
 (SMB, NFS, mapped drives), and the local folders of cloud drives (OneDrive, Dropbox, Google
-Drive, iCloud Drive). It also connects directly to SFTP, FTP/FTPS, WebDAV and S3-compatible servers and to Google Drive,
+Drive, iCloud Drive). It also connects directly to SFTP, FTP/FTPS, WebDAV and S3-compatible servers,
+syncs an **IMAP mailbox** to another e-mail address (a message is matched across servers by its
+Message-ID, so nothing is copied twice), and signs in to Google Drive,
 Dropbox and OneDrive (pick them in Settings → Connections or from the New job form). Secrets live
 only in the system keychain.
 
@@ -144,7 +146,7 @@ a $0 product and receive a key by email. The app blocks syncing until a key is a
 ## Roadmap
 
 - Live change notifications from servers and cloud services (they are checked every 1+ minutes).
-- SFTP host-key pinning; encrypted SFTP private keys on Windows (only unencrypted PEM keys work).
-- Rename/move detection (currently a rename is a delete + copy; versioning keeps the old name).
-- Desktop notifications for conflicts and errors.
+- Encrypted SFTP private keys on Windows (only unencrypted PEM keys work; needs a pure-Rust SSH stack).
+- IMAP sign-in via OAuth for Gmail and Outlook (today IMAP needs an app password; works with
+  Fastmail, iCloud, Yahoo and self-hosted servers now).
 - Code-signing for the Windows and macOS installers.
