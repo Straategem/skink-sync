@@ -550,9 +550,9 @@ const KINDS = {
   ftp: { label: "FTP", desc: "Classic FTP — not encrypted", cls: "k-tan", port: 21 },
   webdav: { label: "WebDAV", desc: "Nextcloud, ownCloud, NAS WebDAV", cls: "k-purple" },
   s3: { label: "S3", desc: "Amazon S3, Backblaze B2, Wasabi, R2, MinIO", cls: "k-red" },
-  gdrive: { label: "Google Drive", desc: "Sign in with your Google account", cls: "k-yellow", oauth: true },
-  dropbox: { label: "Dropbox", desc: "Sign in with your Dropbox account", cls: "k-blue", oauth: true },
-  onedrive: { label: "OneDrive", desc: "Personal, Work or School account", cls: "k-purple", oauth: true },
+  gdrive: { label: "Google Drive", desc: "Sign in with your Google account", cls: "k-yellow", oauth: true, soon: true },
+  dropbox: { label: "Dropbox", desc: "Sign in with your Dropbox account", cls: "k-blue", oauth: true, soon: true },
+  onedrive: { label: "OneDrive", desc: "Personal, Work or School account", cls: "k-purple", oauth: true, soon: true },
 };
 
 // Service icons: every one is drawn in a 24×24 box and shown inside the same white tile
@@ -636,6 +636,13 @@ function editConnection(existing, onSaved, kind = "") {
     const k = c.kind;
     const o = c.options;
     if (!k) return "";
+    if (KINDS[k].oauth && KINDS[k].soon) {
+      return `<div class="oauth-box soon-box">
+        <div class="soon-head">${kindIcon(k, "lg")}<div><b>${esc(KINDS[k].label)} — coming soon</b>
+          <div class="muted">Direct ${esc(KINDS[k].label)} sign-in isn't ready yet. For now you can sync its folder on this computer (point a job at it), or connect over SFTP, WebDAV or S3.</div></div></div>
+        <button class="btn btn-primary" data-x="request-provider" data-prov="${esc(KINDS[k].label)}">Request ${esc(KINDS[k].label)}</button>
+      </div>`;
+    }
     if (KINDS[k].oauth) {
       const acc = o.account;
       return `${connField("name", "Name", c.name, { ph: `My ${KINDS[k].label}` })}
@@ -669,7 +676,8 @@ function editConnection(existing, onSaved, kind = "") {
   const body = () => `
     <div id="conn-err"></div>
     ${saved ? "" : `<div class="section"><h4>Type</h4><div class="kind-grid">${Object.entries(KINDS).map(([k, v]) => `
-      <div class="choice kind ${c.kind === k ? "sel" : ""}" data-kind="${k}"><b>${kindIcon(k, "lg")} ${esc(v.label)}</b><span>${esc(v.desc)}</span></div>`).join("")}</div></div>`}
+      <div class="choice kind ${c.kind === k ? "sel" : ""}" data-kind="${k}"><b>${kindIcon(k, "lg")} ${esc(v.label)}${v.soon ? ` <span class="soon-pill">Soon</span>` : ""}</b><span>${esc(v.desc)}</span></div>`).join("")}</div>
+      <button class="btn btn-sm link-btn" data-x="request-provider">Need a provider that isn't here? Request it</button></div>`}
     <div class="section" id="conn-fields">${c.kind ? fields() : `<div class="muted">Choose what you want to connect to.</div>`}</div>
     <div id="conn-test"></div>`;
   const foot = () => {
@@ -700,8 +708,14 @@ function editConnection(existing, onSaved, kind = "") {
   const act = async (e) => {
     const x = e.target.closest("[data-x]")?.dataset.x;
     if (!x) return;
-    if (x === "cancel") { if (c.kind && KINDS[c.kind].oauth) call("cancel_cloud_sign_in"); return closeModal(); }
+    if (x === "cancel") { if (c.kind && KINDS[c.kind].oauth && !KINDS[c.kind].soon) call("cancel_cloud_sign_in"); return closeModal(); }
     if (x === "oauth-cancel") return call("cancel_cloud_sign_in");
+    if (x === "request-provider") {
+      const prov = e.target.closest("[data-prov]")?.dataset.prov || "";
+      openLink(mailto("Skink Sync — cloud provider request",
+        `I'd like Skink Sync to support this cloud provider:\n\n${prov || "(which provider?)"}\n\nMy account there (optional):\n\n—\n${sysInfo()}`));
+      return;
+    }
     const btn = e.target.closest("button");
     if (x === "test") {
       const { conn, secret } = read();
@@ -860,8 +874,8 @@ function openServices(box) {
     ${list.length ? `<div class="rb-title">Your connections</div>
       <div class="svc-grid">${list.map((c) => `<button class="svc" data-rb-conn="${esc(c.id)}">${kindIcon(c.kind, "md")}<span><b>${esc(c.name)}</b><small>${esc(kindOf(c).label)}</small></span></button>`).join("")}</div>` : ""}
     <div class="rb-title">${list.length ? "Add another" : "Choose a cloud service or server"}</div>
-    <div class="svc-grid">${Object.entries(KINDS).sort(([, a], [, b]) => (b.oauth ? 1 : 0) - (a.oauth ? 1 : 0)).map(([k, v]) => `<button class="svc" data-rb-new="${k}">${kindIcon(k, "md")}<span><b>${esc(v.label)}</b><small>${esc(v.desc)}</small></span></button>`).join("")}</div>
-    <div class="rb-foot"><span style="flex:1"></span><button class="btn btn-sm" data-rb="close">Cancel</button></div>`;
+    <div class="svc-grid">${Object.entries(KINDS).sort(([, a], [, b]) => (b.oauth ? 1 : 0) - (a.oauth ? 1 : 0)).map(([k, v]) => `<button class="svc" data-rb-new="${k}">${kindIcon(k, "md")}<span><b>${esc(v.label)}${v.soon ? ` <span class="soon-pill">Soon</span>` : ""}</b><small>${esc(v.desc)}</small></span></button>`).join("")}</div>
+    <div class="rb-foot"><button class="btn btn-sm link-btn" data-rb="request">Need another provider? Request it</button><span style="flex:1"></span><button class="btn btn-sm" data-rb="close">Cancel</button></div>`;
 }
 
 async function openBrowser(box, connId, path) {
@@ -934,6 +948,8 @@ function wireLocations(B, onPicked) {
     if (go) return openBrowser(box, rb.dataset.conn, go.dataset.rbPath);
     const r = e.target.closest("[data-rb]")?.dataset.rb;
     if (r === "close") { rb.hidden = true; rb.innerHTML = ""; }
+    if (r === "request") return openLink(mailto("Skink Sync — cloud provider request",
+      `I'd like Skink Sync to support this cloud provider:\n\n(which provider?)\n\nMy account there (optional):\n\n—\n${sysInfo()}`));
     if (r === "services") return openServices(box);
     if (r === "use") {
       input.value = remoteLoc(rb.dataset.conn, rb.dataset.path);

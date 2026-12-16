@@ -483,6 +483,13 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .oauth-box { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 16px; border-radius: 14px; background: var(--cream); margin-top: 6px; }
 .oauth-box #oauth-wait { display: flex; align-items: center; gap: 10px; }
 .oauth-box #oauth-wait[hidden] { display: none; }
+.soon-box { gap: 14px; }
+.soon-head { display: flex; align-items: flex-start; gap: 12px; }
+.soon-head > div { display: flex; flex-direction: column; gap: 4px; }
+.soon-pill { display: inline-block; vertical-align: middle; font-size: 10px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: var(--ink); background: var(--yellow); border-radius: 999px; padding: 2px 7px; margin-left: 4px; }
+.link-btn { align-self: flex-start; margin-top: 10px; background: none; border: none; padding: 4px 2px; color: var(--purple); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; box-shadow: none; }
+.link-btn:hover { color: var(--ink); background: none; transform: none; box-shadow: none; }
+.rb-foot .link-btn { margin-top: 0; }
 .test-box { display: flex; align-items: flex-start; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--cream); font-size: 13px; margin-top: 4px; }
 .test-box svg { width: 16px; height: 16px; flex: none; margin-top: 1px; }
 .test-box.ok { background: #e3f5eb; color: #13643b; }
