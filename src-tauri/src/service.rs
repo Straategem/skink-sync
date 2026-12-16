@@ -201,6 +201,10 @@ impl Service {
     }
 
     pub fn enqueue(&self, id: &str) {
+        // A paused job never runs — not from a watcher, a schedule, catch-up or "Sync all".
+        if self.config.lock().unwrap().jobs.iter().any(|j| j.id == id && j.paused) {
+            return;
+        }
         let mut q = self.queue.lock().unwrap();
         let running = self.running.lock().unwrap().as_deref() == Some(id);
         if !q.iter().any(|x| x == id) && !running {
@@ -244,6 +248,42 @@ impl Service {
         } else {
             self.log("", "info", "Synchronisation resumed");
             self.cv.notify_all();
+        }
+        self.touch();
+        Ok(())
+    }
+
+    /// Pause or resume one job. A paused job holds: no watcher, schedule or manual run starts it,
+    /// and if it is running right now it stops where it is. The flag is saved, so it stays paused
+    /// across restarts until the user resumes it. Resuming kicks off a catch-up run.
+    pub fn pause_job(&self, id: &str, paused: bool) -> Result<(), String> {
+        let name = {
+            let mut c = self.config.lock().unwrap();
+            let Some(j) = c.jobs.iter_mut().find(|j| j.id == id) else {
+                return Err("No such job".into());
+            };
+            if j.paused == paused {
+                return Ok(());
+            }
+            j.paused = paused;
+            let name = j.name.clone();
+            self.save_config(&c)?;
+            name
+        };
+        if paused {
+            self.queue.lock().unwrap().retain(|x| x != id);
+            if self.running.lock().unwrap().as_deref() == Some(id) {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            if let Some(s) = self.status.lock().unwrap().get_mut(id) {
+                if s.state == "queued" {
+                    s.state = "idle".into();
+                }
+            }
+            self.log(&name, "info", "Paused — held until you resume");
+        } else {
+            self.log(&name, "info", "Resumed");
+            self.enqueue(id);
         }
         self.touch();
         Ok(())
@@ -668,7 +708,7 @@ impl Service {
 
     fn run_one(&self, id: &str) {
         let Ok(job) = self.job(id) else { return };
-        if !job.enabled {
+        if !job.enabled || job.paused {
             return;
         }
         let _g = self.run_lock.lock().unwrap();

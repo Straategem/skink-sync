@@ -99,6 +99,11 @@ fn set_paused(s: State<AppState>, paused: bool) -> R<()> {
 }
 
 #[tauri::command]
+fn pause_job(s: State<AppState>, id: String, paused: bool) -> R<()> {
+    s.0.pause_job(&id, paused)
+}
+
+#[tauri::command]
 fn save_settings(app: AppHandle, s: State<AppState>, settings: Settings) -> R<()> {
     let auto = app.autolaunch();
     let current = auto.is_enabled().unwrap_or(false);
@@ -321,6 +326,7 @@ fn main() {
             run_all,
             stop_job,
             set_paused,
+            pause_job,
             save_settings,
             verify_job,
             list_versions,

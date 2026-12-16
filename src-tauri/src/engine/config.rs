@@ -107,6 +107,9 @@ pub struct Job {
     pub delta: bool,
     pub versioning: Versioning,
     pub conflict: ConflictPolicy,
+    /// Held by the user: no automatic or manual runs until resumed. Survives restarts.
+    #[serde(default)]
+    pub paused: bool,
 }
 
 impl Default for Job {
@@ -125,6 +128,7 @@ impl Default for Job {
             delta: true,
             versioning: Versioning::default(),
             conflict: ConflictPolicy::KeepBoth,
+            paused: false,
         }
     }
 }

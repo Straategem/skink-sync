@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use chrono::Local;
@@ -276,6 +276,9 @@ struct Exec<'a> {
     bytes_done: AtomicU64,
     total: u64,
     bytes_total: u64,
+    /// Where the running state is checkpointed, and when it last was (ms).
+    state_path: &'a Path,
+    last_save: AtomicI64,
 }
 
 impl Exec<'_> {
@@ -441,6 +444,24 @@ impl Exec<'_> {
         }
     }
 
+    /// Checkpoint the running state to disk, at most every few seconds. This way an interrupted
+    /// run (a restart, a crash, power loss) leaves a record of the files already copied, so the
+    /// next run skips them instead of re-reading and re-hashing everything — important for very
+    /// large jobs. Copied bytes are always safe on disk regardless; this saves the bookkeeping.
+    fn maybe_flush(&self) {
+        let now = now_ms();
+        let last = self.last_save.load(Ordering::Relaxed);
+        if now - last < 3000 {
+            return;
+        }
+        // Only one worker wins the slot; the rest skip until the next window.
+        if self.last_save.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+            if let Ok(state) = self.state.lock() {
+                let _ = state.save(self.state_path);
+            }
+        }
+    }
+
     fn run_all(&self, ops: &[&Op]) {
         let next = AtomicUsize::new(0);
         let workers = self.ctx.parallel.clamp(1, 16).min(ops.len().max(1));
@@ -463,6 +484,7 @@ impl Exec<'_> {
                     }
                     self.done.fetch_add(1, Ordering::Relaxed);
                     self.emit("Synchronising", op_path(op));
+                    self.maybe_flush();
                 });
             }
         });
@@ -558,6 +580,8 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
         bytes_done: AtomicU64::new(0),
         total: ops.len() as u64,
         bytes_total: ops.iter().map(size_of).sum(),
+        state_path,
+        last_save: AtomicI64::new(now_ms()),
     };
     exec.emit("Synchronising", "");
     let (deletes, rest): (Vec<&Op>, Vec<&Op>) = ops.iter().partition(|o| matches!(o, Op::Delete { .. }));
@@ -594,6 +618,8 @@ pub fn resolve_conflict(job: &Job, left: &dyn Store, right: &dyn Store, state_pa
         bytes_done: AtomicU64::new(0),
         total: 1,
         bytes_total: 0,
+        state_path,
+        last_save: AtomicI64::new(now_ms()),
     };
     match choice {
         "left" => exec.copy(Side::Left, path, None)?,

@@ -576,3 +576,27 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .btn-danger[disabled] { opacity: .5; cursor: not-allowed; box-shadow: none; }
 .erase-confirm { display: flex; gap: 9px; align-items: center; margin-top: 14px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .erase-confirm input { width: 17px; height: 17px; accent-color: var(--red); }
+
+/* ---------- Transport controls (tape-recorder style) ---------- */
+.transport { display: inline-flex; gap: 8px; }
+.tbtn {
+  display: inline-flex; align-items: center; gap: 7px;
+  font: inherit; font-weight: 700; font-size: 13px; letter-spacing: -0.01em;
+  padding: 8px 14px 8px 11px; border-radius: 10px; cursor: pointer;
+  color: #fff; border: 2px solid var(--ink);
+  box-shadow: 0 2px 0 var(--ink); transition: transform .06s, box-shadow .06s, background .15s;
+}
+.tbtn svg { width: 15px; height: 15px; }
+/* The glyph sits in a little recessed "button cap", like a tape deck key. */
+.tbtn svg {
+  box-sizing: content-box; padding: 3px; border-radius: 6px;
+  background: rgba(255, 255, 255, 0.22); fill: currentColor; stroke: none;
+}
+.tbtn.play svg path { fill: currentColor; }
+.tbtn:hover { transform: translate(0, -1px); box-shadow: 3px 3px 0 var(--ink); }
+.tbtn:active { transform: translate(0, 2px); box-shadow: 0 0 0 var(--ink); }
+.tbtn.stop { background: var(--red); }
+.tbtn.resume { background: var(--green); }
+.tbtn.play { background: var(--ink); }
+.tbtn[disabled] { background: var(--tan); border-color: var(--tan); box-shadow: none; cursor: default; opacity: .7; }
+.tbtn[disabled]:hover { transform: none; box-shadow: none; }

@@ -21,7 +21,13 @@ on **Windows, macOS and Linux**.
   Unlimited, or a custom KB/s value), shared by all jobs and applied instantly.
 - **Integrity first:** every copy is checksum-verified (BLAKE3); a "sync quality" check compares
   both sides and gives a score.
-- **Block-level (delta) copies** for large files, and interrupted copies resume.
+- **Block-level (delta) copies** for large files, and interrupted copies resume. Run progress is
+  checkpointed to `state/<job>.json` every ~3 s, so a restart or crash mid-run never re-transfers or
+  re-hashes already-copied files — it picks up where it stopped.
+- **Pause/resume per job** (tape-recorder transport on each job card: ▶ Sync now · ⏹ Stop · ▶ Resume).
+  A paused job truly holds — no watcher, schedule or manual run starts it — and stays paused across
+  restarts until resumed. This is the reliable "stop" for watched folders (e.g. OneDrive) that never
+  go quiet, where a plain cancel would just re-trigger. There is also a global Pause in the hero/tray.
 - **Versioning & recovery:** replaced/deleted files are kept (configurable count and age) and can
   be restored in one click.
 - **Conflict handling:** keep both, newer wins, either side wins, or ask.

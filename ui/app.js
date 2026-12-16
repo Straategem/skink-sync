@@ -209,6 +209,7 @@ function heroArt(o) {
 function statusLine(j) {
   const st = j.status, r = st.last_report;
   if (!j.enabled) return { cls: "", dot: "off", html: "Disabled" };
+  if (j.paused) return { cls: "", dot: "off", html: "<b>Paused</b> · held until you resume" };
   if (st.state === "running" && st.progress) {
     const p = st.progress;
     if (p.phase === "Analysing" || p.phase === "Comparing")
@@ -275,13 +276,18 @@ function jobCard(j) {
     bar = `<div class="progress"><div style="width:${p.total ? ((p.done / p.total) * 100).toFixed(1) : 0}%"></div></div>`;
   }
   const badges = [];
-  if (j.enabled && st.watching) badges.push(`<span class="badge" title="Real-time monitoring">${ICON.eye} Live</span>`);
-  if (j.enabled && st.next_run && !running) badges.push(`<span class="badge" title="Next scheduled check">${ICON.clock} ${until(st.next_run)}</span>`);
+  if (j.paused) badges.push(`<span class="badge off" title="This job is held">${ICON.pause} Paused</span>`);
+  if (j.enabled && !j.paused && st.watching) badges.push(`<span class="badge" title="Real-time monitoring">${ICON.eye} Live</span>`);
+  if (j.enabled && !j.paused && st.next_run && !running) badges.push(`<span class="badge" title="Next scheduled check">${ICON.clock} ${until(st.next_run)}</span>`);
   if (j.verify) badges.push(`<span class="badge ok" title="Every copy is checked with BLAKE3 checksums">${ICON.shield} Verified</span>`);
   if (st.conflicts) badges.push(`<span class="badge warn" data-act="conflicts" data-id="${j.id}">${ICON.alert} ${st.conflicts} conflict${st.conflicts > 1 ? "s" : ""}</span>`);
-  const action = running || st.state === "queued"
-    ? `<button class="btn btn-sm" data-act="stop" data-id="${j.id}">${ICON.stop} Stop</button>`
-    : `<button class="btn btn-sm btn-dark" data-act="run" data-id="${j.id}" ${j.enabled ? "" : "disabled"}>${ICON.sync} Sync now</button>`;
+  // Transport: tape-recorder style. A paused job holds (the fix for folders that never go quiet,
+  // like OneDrive, where a plain stop would just re-trigger); Resume starts a catch-up run.
+  const action = j.paused
+    ? `<span class="transport"><button class="tbtn resume" data-act="jobresume" data-id="${j.id}" title="Resume this job">${ICON.play}<span>Resume</span></button></span>`
+    : running || st.state === "queued"
+    ? `<span class="transport"><button class="tbtn stop" data-act="jobpause" data-id="${j.id}" title="Stop and hold this job">${ICON.stop}<span>Stop</span></button></span>`
+    : `<span class="transport"><button class="tbtn play" data-act="run" data-id="${j.id}" ${j.enabled ? "" : "disabled"} title="Sync now">${ICON.play}<span>Sync now</span></button></span>`;
   const two = j.mode === "two_way";
   return `
   <div class="job m-${j.mode} ${j.enabled ? "" : "disabled"}">
@@ -449,6 +455,8 @@ $("#view-jobs").addEventListener("click", (e) => {
     case "pause": return call("set_paused", { paused: !snap.settings.paused });
     case "run": return call("run_job", { id });
     case "stop": return call("stop_job", { id });
+    case "jobpause": return call("pause_job", { id, paused: true });
+    case "jobresume": return call("pause_job", { id, paused: false }).then(() => toast("Resuming — picking up where it stopped"));
     case "open": return call("open_folder", { path: b.dataset.path });
     case "conflicts": return showConflicts(job);
     case "menu": return openMenu(b, job);
@@ -1454,6 +1462,7 @@ function demoBackend() {
     run_job: () => {},
     stop_job: () => {},
     set_paused: ({ paused }) => { state.settings.paused = paused; emit(); },
+    pause_job: ({ id, paused }) => { const j = state.jobs.find((x) => x.id === id); if (j) { j.paused = paused; j.status.state = paused ? "idle" : "queued"; } emit(); },
     save_settings: ({ settings }) => { state.settings = settings; emit(); },
     save_job: ({ job }) => {
       if (!job.name) throw "Please give the job a name";
