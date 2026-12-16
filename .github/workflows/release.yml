@@ -55,17 +55,15 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # --- Code signing: inert until these repository secrets are added. ---
-          # macOS signing + notarisation (needs an Apple Developer account). When these are empty
-          # the build is simply unsigned, exactly as today. See TESTING.md → "Code signing".
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          # --- Code signing (OFF for now: builds are unsigned, exactly as the BETA has been). ---
+          # To enable macOS signing + notarisation later, add an Apple Developer certificate and
+          # re-introduce these env vars here (only when the secrets actually exist, or the build
+          # fails trying to import an empty/invalid certificate):
+          #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+          #   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
           # Windows signing is configured in tauri.conf.json (certificateThumbprint or a signCommand,
           # e.g. Azure Trusted Signing) once a certificate exists — it needs no env here.
+          # See TESTING.md → "Code signing".
         with:
           # Every run attaches the installers to a draft release (drafts are private;
           # artifact storage is not used). Tag pushes reuse their tag name.
