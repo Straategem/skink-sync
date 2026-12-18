@@ -123,15 +123,31 @@ function overall() {
   const errors = snap.jobs.filter((j) => j.status.state === "error").length;
   const conflicts = snap.jobs.reduce((n, j) => n + (j.status.conflicts || 0), 0);
   const enabled = snap.jobs.filter((j) => j.enabled);
-  const healthy = enabled.filter((j) => j.status.state !== "error" && !j.status.conflicts && j.status.last_report && !(j.status.last_report.errors || []).length).length;
-  return { s, running, errors, conflicts, enabled, healthy, health: enabled.length ? Math.round((healthy / enabled.length) * 100) : 100 };
+  const problems = enabled.reduce((n, j) => n + jobProblems(j).length, 0);
+  // "In sync" is measured in files, not jobs: one stuck file out of 44,000 is 99%, not 0%.
+  // A job that couldn't run at all counts all its files as out of sync.
+  let total = 0, bad = 0;
+  for (const j of enabled) {
+    const f = (j.status.last_report && j.status.last_report.files) || 0;
+    total += f;
+    bad += j.status.state === "error" ? f : Math.min(f, jobProblems(j).length + (j.status.conflicts || 0));
+  }
+  let health = total ? Math.floor(((total - bad) / total) * 100) : errors ? 0 : 100;
+  if (bad > 0 && health >= 100) health = 99; // never claim 100% with something outstanding
+  return { s, running, errors, conflicts, problems, enabled, health };
+}
+
+/** Files the job's last run couldn't sync (unlike conflicts, these don't wait for a choice). */
+function jobProblems(j) {
+  const r = j.status.last_report;
+  return (r && r.errors) || [];
 }
 
 function renderNav() {
   const o = overall();
   const badge = $("#nav-jobs-badge");
-  badge.hidden = !(o.errors + o.conflicts);
-  badge.textContent = o.errors + o.conflicts;
+  badge.hidden = !(o.errors + o.conflicts + o.problems);
+  badge.textContent = o.errors + o.conflicts + o.problems;
 }
 
 // Headline shown when everything is up to date — a new one is picked each time the app opens.
@@ -150,9 +166,10 @@ const TAGLINE = TAGLINES[Math.floor(Math.random() * TAGLINES.length)];
 function heroCopy(o) {
   if (!snap.jobs.length) return ["Get started", "Your files,<br>always in sync.", "Pair two folders and Skink Sync keeps them identical in the background — checked, versioned and gentle on your connection."];
   if (o.s.paused) return ["Paused", "Syncing is<br>taking a nap.", "Nothing is transferred until you resume. Changes made meanwhile are picked up as soon as you do."];
-  if (o.errors) return [`${o.errors} job${o.errors > 1 ? "s" : ""} need attention`, "A few files<br>need you.", "Something stopped a job from finishing. Open it below to see what happened."];
+  if (o.errors) return [`${o.errors} job${o.errors > 1 ? "s" : ""} need attention`, "A few files<br>need you.", "Something stopped a job from finishing. Open it below to see what happened.", "warn"];
   if (o.running) return [`Syncing ${esc(o.running.name)}`, "Files moving,<br>quietly.", "Skink Sync is working in the background. Carry on — it stays within your bandwidth limit."];
-  if (o.conflicts) return [`${o.conflicts} conflict${o.conflicts > 1 ? "s" : ""} to review`, "Almost<br>in sync.", "Some files changed on both sides. Pick which version to keep and you're done."];
+  if (o.conflicts) return [`${o.conflicts} conflict${o.conflicts > 1 ? "s" : ""} to review`, "Almost<br>in sync.", "Some files changed on both sides. Pick which version to keep and you're done.", "warn"];
+  if (o.problems) return [`${o.problems} file${o.problems > 1 ? "s" : ""} couldn't sync`, "Almost<br>in sync.", "Everything else is up to date. Open the problem on the job below to see why, and fix it in one click.", "warn"];
   return ["All up to date", TAGLINE, "Every job is up to date and every copy is checksum-verified. Skink Sync keeps watching in the background."];
 }
 
@@ -173,7 +190,7 @@ function heroArt(o) {
   // The ring tracks live sync progress while any job is running, and falls back to the
   // "jobs in sync" health figure when idle — so it moves in real time during a transfer.
   const active = jobs.filter((j) => j.status.state === "running" && j.status.progress);
-  let ringPct = o.health, ringSub = "in sync", ringTitle = "Jobs fully in sync", ringLive = false;
+  let ringPct = o.health, ringSub = "in sync", ringTitle = "Files in sync", ringLive = false;
   if (active.length) {
     let bd = 0, bt = 0, fd = 0, ft = 0, phase = "";
     for (const j of active) { const p = j.status.progress; bd += p.bytes_done || 0; bt += p.bytes_total || 0; fd += p.done || 0; ft += p.total || 0; phase = p.phase || phase; }
@@ -237,13 +254,17 @@ function statusLine(j) {
   if (st.state === "queued") return { cls: "", dot: "run", html: snap.settings.paused ? "Waiting — syncing is paused" : "<b>Queued</b>" };
   if (st.state === "error") return { cls: "err", dot: "err", html: esc(st.error) };
   if (!r) return { cls: "", dot: "off", html: "Not synchronised yet" };
-  if (r.errors && r.errors.length) return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} with ${r.errors.length} problem(s): ${esc(r.errors[0])}` };
+  if (r.errors && r.errors.length) {
+    const n = r.errors.length, first = splitProblem(r.errors[0]);
+    const name = (first.path.split("/").pop() || first.reason);
+    return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} · <b>${n} file${n > 1 ? "s" : ""} couldn't sync</b>${n === 1 ? ` (${esc(name)})` : ""} · <button class="link-inline" data-act="problems" data-id="${j.id}">See why &amp; fix</button>` };
+  }
   return { cls: "", dot: st.conflicts ? "warn" : "ok", html: `<b>Up to date</b> · synced ${ago(st.last_run)} · ${r.files.toLocaleString()} files` };
 }
 
 function renderJobs() {
   const o = overall();
-  const [pill, title, lead] = heroCopy(o);
+  const [pill, title, lead, tone] = heroCopy(o);
   const el = $("#view-jobs");
   const cta = snap.jobs.length
     ? `<button class="btn btn-primary btn-lg" data-act="runall">Sync everything now ${ICON.one}</button>`
@@ -251,7 +272,7 @@ function renderJobs() {
   el.innerHTML = `
     <section class="hero">
       <div>
-        <span class="pill-new">${ICON.sync} ${pill}</span>
+        <span class="pill-new ${tone || ""}">${tone === "warn" ? ICON.alert : ICON.sync} ${pill}</span>
         <h1>${title}</h1>
         <p class="lead">${lead}</p>
         <div class="hero-cta">${cta}
@@ -294,6 +315,8 @@ function jobCard(j) {
   if (j.enabled && !j.paused && st.next_run && !running) badges.push(`<span class="badge" title="Next scheduled check">${ICON.clock} ${until(st.next_run)}</span>`);
   if (j.verify) badges.push(`<span class="badge ok" title="Every copy is checked with BLAKE3 checksums">${ICON.shield} Verified</span>`);
   if (st.conflicts) badges.push(`<span class="badge warn" data-act="conflicts" data-id="${j.id}">${ICON.alert} ${st.conflicts} conflict${st.conflicts > 1 ? "s" : ""}</span>`);
+  const probs = jobProblems(j).length;
+  if (probs) badges.push(`<span class="badge warn" data-act="problems" data-id="${j.id}" title="Files the last sync couldn't copy — click to see why and fix">${ICON.alert} ${probs} problem${probs > 1 ? "s" : ""}</span>`);
   // Transport: tape-recorder style. A paused job holds (the fix for folders that never go quiet,
   // like OneDrive, where a plain stop would just re-trigger); Resume starts a catch-up run.
   const action = j.paused
@@ -474,6 +497,7 @@ $("#view-jobs").addEventListener("click", (e) => {
     case "jobresume": return call("pause_job", { id, paused: false }).then(() => toast("Resuming — picking up where it stopped"));
     case "open": return call("open_folder", { path: b.dataset.path });
     case "conflicts": return showConflicts(job);
+    case "problems": return showProblems(job);
     case "menu": return openMenu(b, job);
   }
 });
@@ -488,6 +512,7 @@ function openMenu(anchor, job) {
     <button data-m="edit">${ICON.edit} Edit job</button>
     <button data-m="verify">${ICON.shield} Check sync quality</button>
     <button data-m="versions">${ICON.history} Versions &amp; recovery</button>
+    <button data-m="problems">${ICON.alert} Problems${jobProblems(job).length ? ` (${jobProblems(job).length})` : ""}</button>
     <button data-m="conflicts">${ICON.alert} Conflicts${job.status.conflicts ? ` (${job.status.conflicts})` : ""}</button>
     <hr/>
     <button data-m="toggle">${ICON.power} ${job.enabled ? "Disable job" : "Enable job"}</button>
@@ -509,6 +534,7 @@ $("#menu").addEventListener("click", async (e) => {
     case "edit": return editJob(job);
     case "verify": return verifyJob(job);
     case "versions": return showVersions(job);
+    case "problems": return showProblems(job);
     case "conflicts": return showConflicts(job);
     case "toggle": {
       const { status, ...cfg } = job;
@@ -1255,6 +1281,78 @@ async function showConflicts(job) {
 }
 
 // ---------------------------------------------------------------------------
+// Problems: files the last run couldn't sync. Unlike conflicts they don't wait for a choice —
+// the run carried on — but each one is out of sync until fixed, so offer one-click fixes.
+// ---------------------------------------------------------------------------
+/** A run error is "<path>: <reason>". */
+function splitProblem(s) {
+  const i = s.indexOf(": ");
+  return i < 0 ? { path: "", reason: s } : { path: s.slice(0, i), reason: s.slice(i + 2) };
+}
+/** A glob that matches exactly this path (brackets escape the glob metacharacters). */
+const globExact = (p) => p.replace(/[*?[\]{}]/g, (c) => `[${c}]`);
+
+function showProblems(job) {
+  const errs = jobProblems(job);
+  if (!errs.length) {
+    modal("Problems", `<div class="empty" style="padding:30px"><h2 style="font-size:17px">No problems</h2><p>The last sync of this job copied everything it needed to. Files that can't be synced (locked, unreadable, or only stored in the cloud) show up here with a way to fix them.</p></div>`, "", true);
+    return;
+  }
+  const items = errs.map(splitProblem);
+  const rows = items.map((p, i) => {
+    const online = p.reason.startsWith("online-only");
+    const name = p.path ? p.path.split("/").pop() : "This job";
+    const dir = p.path.includes("/") ? p.path.slice(0, p.path.lastIndexOf("/")) : "";
+    const why = online
+      ? `<b>Only in the cloud.</b> This file is online-only (OneDrive Files On-Demand or iCloud), so it isn't on this computer. Skink Sync won't open it, because that would make your cloud app download it in the background on every sync. Keep it on this device to have it backed up, or exclude it.`
+      : esc(p.reason);
+    return `<div class="li prob" data-row="${i}">
+      <div class="prob-name">${ICON.alert}<div class="grow"><div class="name" title="${esc(p.path)}">${esc(name)}</div>${dir ? `<div class="sub" title="${esc(dir)}">${esc(dir)}</div>` : ""}</div></div>
+      <div class="prob-why">${why}</div>
+      ${p.path ? `<div class="row prob-acts">
+        ${online ? `<button class="btn btn-sm btn-primary" data-p="keep_offline">Keep on this device</button>` : ""}
+        <button class="btn btn-sm" data-p="reveal">${ICON.folder} Show in folder</button>
+        <button class="btn btn-sm" data-p="exclude">Exclude from job</button>
+      </div>` : ""}
+    </div>`;
+  }).join("");
+  modal(`Problems — ${job.name}`,
+    `<p class="muted" style="margin-top:0">${errs.length} file${errs.length > 1 ? "s" : ""} couldn't be synced in the last run. Everything else is up to date.${errs.length >= 200 ? " Showing the first 200." : ""}</p><div class="list">${rows}</div>`,
+    `<button class="btn" data-x="close">Close</button><button class="btn btn-primary" data-x="retry">${ICON.sync} Retry now</button>`);
+  $("#modal-body").onclick = async (e) => {
+    const b = e.target.closest("[data-p]");
+    if (!b) return;
+    const row = b.closest("[data-row]");
+    const p = items[+row.dataset.row];
+    const acts = row.querySelector(".prob-acts");
+    const done = (msg) => { acts.outerHTML = `<div class="row prob-done">${ICON.check} ${esc(msg)}</div>`; };
+    acts.querySelectorAll("button").forEach((x) => (x.disabled = true));
+    try {
+      if (b.dataset.p === "reveal") {
+        await call("problem_action", { id: job.id, path: p.path, action: "reveal" });
+        acts.querySelectorAll("button").forEach((x) => (x.disabled = false));
+      } else if (b.dataset.p === "keep_offline") {
+        done(await call("problem_action", { id: job.id, path: p.path, action: "keep_offline" }) || "Downloading in your cloud app");
+      } else if (b.dataset.p === "exclude") {
+        const { status, ...cfg } = job;
+        const pat = globExact(p.path);
+        const exclude = [...((cfg.filters && cfg.filters.exclude) || []).filter((x) => x !== pat), pat];
+        await call("save_job", { job: { ...cfg, filters: { ...cfg.filters, exclude } } });
+        done("Excluded — this file is no longer synced (Edit job → Filters to undo)");
+        call("run_job", { id: job.id });
+      }
+    } catch {
+      acts.querySelectorAll("button").forEach((x) => (x.disabled = false));
+    }
+  };
+  $("#modal-foot").onclick = (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (x === "retry") call("run_job", { id: job.id }).then(() => toast("Syncing again"));
+    if (x) closeModal();
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Licence: top-bar pills, activation gate, licence manager
 // ---------------------------------------------------------------------------
 const GEM = '<span class="gem">◆</span>';
@@ -1462,7 +1560,10 @@ function demoBackend() {
     ],
     jobs: [
       { ...structuredClone(DEFAULT_JOB), id: "a", name: "Documents Backup", left: "C:\\Users\\Kim\\Documents", right: "D:\\Cloud\\Backups\\Documents", mode: "backup",
-        status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 660_000, last_report: { files: 4812, errors: [] } } },
+        status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 660_000, last_report: { files: 4812, errors: [
+          "Clients/2026/Site scans/scan_cloud_0.e57: online-only: stored in the cloud, not on this computer",
+          "Accounts/Ledger 2026.xlsx: The process cannot access the file because it is being used by another process. (os error 32)",
+        ] } } },
       { ...structuredClone(DEFAULT_JOB), id: "b", name: "Photography", left: "C:\\Users\\Kim\\Pictures", right: "remote://nas/photos", mode: "two_way",
         status: { state: "running", watching: true, conflicts: 0, last_run: now - 3_600_000, progress: { phase: "Synchronising", done: 9, total: 24, bytes_done: 140e6, bytes_total: 380e6, current: "2026/December/IMG_4821.CR3" } } },
       { ...structuredClone(DEFAULT_JOB), id: "c", name: "Client Projects", left: "C:\\Projects", right: "C:\\Users\\Kim\\OneDrive\\Projects", mode: "two_way", conflict: "ask",
@@ -1507,6 +1608,7 @@ function demoBackend() {
     restore_version: () => {},
     list_conflicts: () => [{ path: "Acme/Proposal.docx", left_size: 120_000, left_mtime: (now - 3_000_000) * 1e6, right_size: 131_000, right_mtime: (now - 2_000_000) * 1e6 }],
     resolve_conflict: () => {},
+    problem_action: ({ action }) => action === "keep_offline" ? "Downloading in your cloud app. Skink Sync copies it once it's on this computer." : "",
     save_connection: ({ connection, secret }) => {
       const c = { ...connection, id: connection.id || "c" + Date.now() };
       const i = state.connections.findIndex((x) => x.id === c.id);

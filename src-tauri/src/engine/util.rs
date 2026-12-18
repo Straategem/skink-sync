@@ -66,8 +66,47 @@ pub fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 
 pub const CANCELLED: &str = "cancelled";
 
+/// Error text for a cloud placeholder whose contents aren't on this computer. The UI recognises
+/// the `online-only` prefix and offers "Keep on this device".
+pub const ONLINE_ONLY: &str = "online-only: stored in the cloud, not on this computer";
+
+/// True when `path` is a cloud placeholder whose contents aren't on this computer: OneDrive
+/// "Files On-Demand" online-only files on Windows, iCloud "dataless" files on macOS. Opening one
+/// makes the cloud provider download it first — possibly many GB, outside Skink Sync's bandwidth
+/// limit, on every run — so Skink Sync reports it instead. Reading attributes downloads nothing.
+pub fn online_only(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        fs::symlink_metadata(path).map(|m| m.file_attributes() & (RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0).unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_DATALESS: u32 = 0x4000_0000;
+        fs::symlink_metadata(path).map(|m| m.st_flags() & SF_DATALESS != 0).unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Refuse to open an online-only file (see [`online_only`]) instead of triggering a download.
+pub fn ensure_local(path: &Path) -> Result<(), String> {
+    if online_only(path) {
+        Err(ONLINE_ONLY.into())
+    } else {
+        Ok(())
+    }
+}
+
 /// BLAKE3 checksum of a file, as hex. Optionally throttled (counts bytes read).
 pub fn hash_file(path: &Path, cancel: &AtomicBool, throttle: Option<&Throttle>) -> Result<String, String> {
+    ensure_local(path)?;
     let mut f = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut h = blake3::Hasher::new();
     let mut buf = vec![0u8; 256 * 1024];

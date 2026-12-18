@@ -144,6 +144,13 @@ async fn resolve_conflict(s: State<'_, AppState>, id: String, path: String, choi
     blocking(move || svc.resolve(&id, &path, &choice)).await
 }
 
+/// One-click fixes for a file a run couldn't sync: "reveal" or "keep_offline".
+#[tauri::command]
+async fn problem_action(s: State<'_, AppState>, id: String, path: String, action: String) -> R<String> {
+    let svc = s.0.clone();
+    blocking(move || svc.problem_action(&id, &path, &action)).await
+}
+
 // ---------- remote connections ----------
 
 #[tauri::command]
@@ -346,6 +353,7 @@ fn main() {
             restore_version,
             list_conflicts,
             resolve_conflict,
+            problem_action,
             pick_folder,
             save_connection,
             delete_connection,

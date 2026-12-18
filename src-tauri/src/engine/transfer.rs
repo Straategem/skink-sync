@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::store::{self, Store, Tap};
 use super::throttle::Throttle;
-use super::util::{hash_file, make_writable, mtime_of, read_full, CANCELLED};
+use super::util::{ensure_local, hash_file, make_writable, mtime_of, read_full, CANCELLED};
 
 pub const BLOCK: usize = 1 << 20;
 const SLICE: usize = 64 << 10;
@@ -51,6 +51,8 @@ pub struct Opts<'a> {
 }
 
 pub fn copy_file(src: &Path, dst: &Path, o: &Opts) -> Result<Outcome, String> {
+    // Never open an online-only cloud file: that would make OneDrive/iCloud download it first.
+    ensure_local(src)?;
     let io = |e: std::io::Error| format!("{e}");
     let m0 = fs::metadata(src).map_err(|e| format!("cannot read source: {e}"))?;
     let size = m0.len();
@@ -193,6 +195,20 @@ mod tests {
 
     fn opts<'a>(t: &'a Throttle, c: &'a AtomicBool) -> Opts<'a> {
         Opts { delta: true, verify: true, throttle: t, cancel: c, progress: &|_| {} }
+    }
+
+    #[test]
+    fn ordinary_files_are_never_treated_as_online_only() {
+        // A false positive here would block every sync, so pin the common case down.
+        use crate::engine::util::{ensure_local, online_only};
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("plain.txt");
+        fs::write(&f, b"hello").unwrap();
+        assert!(!online_only(&f));
+        assert!(ensure_local(&f).is_ok());
+        assert!(!online_only(d.path()));
+        // A missing file isn't "online-only" either; the normal open error reports it.
+        assert!(!online_only(&d.path().join("missing")));
     }
 
     #[test]

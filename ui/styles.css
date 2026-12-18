@@ -610,3 +610,21 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
   0%, 100% { box-shadow: var(--shadow); }
   50% { box-shadow: 0 0 0 6px rgba(90, 45, 222, 0.16), var(--shadow); }
 }
+
+/* ---------- Problems (files a run couldn't sync) ---------- */
+.pill-new.warn { background: var(--red); color: #fff; }
+.link-inline {
+  background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--red);
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+.link-inline:hover { color: var(--ink); }
+.li.prob { display: block; }
+.prob-name { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.prob-name > svg { flex: none; width: 18px; height: 18px; color: var(--red); margin-top: 2px; }
+.prob-name .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prob-why { font-size: 13px; color: var(--muted); margin: 8px 0 10px 28px; line-height: 1.5; overflow-wrap: anywhere; }
+.prob-why b { color: var(--ink); }
+.prob-acts { margin-left: 28px; flex-wrap: wrap; gap: 8px; }
+.prob-acts .btn svg { width: 14px; height: 14px; }
+.prob-done { margin-left: 28px; color: var(--green); font-weight: 600; font-size: 13px; gap: 6px; align-items: center; }
+.prob-done svg { width: 15px; height: 15px; }

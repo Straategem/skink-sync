@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use walkdir::WalkDir;
 
 use super::{Item, Meta, Store};
-use crate::engine::util::{abs, is_internal, make_writable, mtime_of, rel_of, CANCELLED};
+use crate::engine::util::{abs, ensure_local, is_internal, make_writable, mtime_of, rel_of, CANCELLED};
 
 pub struct Local {
     root: PathBuf,
@@ -97,7 +97,9 @@ impl Store for Local {
     }
 
     fn open_read(&self, rel: &str) -> Result<Box<dyn Read + Send + '_>, String> {
-        Ok(Box::new(File::open(self.p(rel)).map_err(|e| format!("cannot read {rel}: {e}"))?))
+        let p = self.p(rel);
+        ensure_local(&p)?;
+        Ok(Box::new(File::open(p).map_err(|e| format!("cannot read {rel}: {e}"))?))
     }
 
     fn write(&self, rel: &str, src: &mut dyn Read, size: u64, mtime: i64) -> Result<Meta, String> {

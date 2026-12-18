@@ -15,7 +15,7 @@ use crate::engine::config::{Config, Job, Settings};
 use crate::engine::state::{BaseState, ConflictInfo};
 use crate::engine::sync::{self, Ctx, Progress, RunReport, Side};
 use crate::engine::throttle::Throttle;
-use crate::engine::util::{fmt_bytes, now_ms, path_is_internal, CANCELLED};
+use crate::engine::util::{self, fmt_bytes, now_ms, path_is_internal, CANCELLED};
 use crate::engine::verify::{self, VerifyReport};
 use crate::engine::store::{self, secrets, Connection, Location, Secret, Store};
 use crate::engine::versions::{self, VersionItem};
@@ -480,6 +480,50 @@ impl Service {
         }
         self.log(&job.name, "ok", format!("Conflict resolved: {path}"));
         Ok(())
+    }
+
+    // ---------- problems ----------
+
+    /// Act on a file the last run couldn't sync (`rel` is relative to the job). Only the job's
+    /// local sides are considered — a problem file on a server has nothing to show or pin here.
+    ///   "reveal"       show the file (or its nearest existing folder) in the file manager
+    ///   "keep_offline" ask the cloud provider to download it and keep it on this computer
+    ///                  (OneDrive Files On-Demand / iCloud), so the next sync can copy it.
+    ///                  The download is the provider's own, started by the user's click.
+    pub fn problem_action(&self, id: &str, rel: &str, action: &str) -> Result<String, String> {
+        let job = self.job(id)?;
+        let locals: Vec<PathBuf> = [&job.left, &job.right]
+            .iter()
+            .filter(|s| !s.starts_with(store::REMOTE_PREFIX))
+            .map(|s| util::abs(Path::new(s.as_str()), rel))
+            .collect();
+        if locals.is_empty() {
+            return Err("This file is on a server, not on this computer.".into());
+        }
+        // Prefer the side where the file is online-only, then any side where it exists.
+        let file = locals
+            .iter()
+            .find(|p| util::online_only(p))
+            .or_else(|| locals.iter().find(|p| p.symlink_metadata().is_ok()))
+            .cloned();
+        match action {
+            "reveal" => {
+                let target = match file {
+                    Some(f) => f,
+                    // Gone or never created: open the nearest folder that does exist.
+                    None => locals[0].ancestors().find(|a| a.is_dir()).map(Path::to_path_buf).ok_or("The folder is not available.")?,
+                };
+                reveal(&target)?;
+                Ok(String::new())
+            }
+            "keep_offline" => {
+                let f = file.ok_or("The file is no longer there.")?;
+                keep_offline(&f)?;
+                self.log(&job.name, "ok", format!("Asked the cloud provider to keep {rel} on this computer"));
+                Ok("Downloading in your cloud app. Skink Sync copies it once it's on this computer.".into())
+            }
+            _ => Err(format!("Unknown action: {action}")),
+        }
     }
 
     // ---------- connections ----------
@@ -996,5 +1040,67 @@ fn ticker(me: Weak<Service>) {
         };
         drop(svc);
         std::thread::park_timeout(sleep);
+    }
+}
+
+/// Show `path` selected in the file manager (or open its folder).
+fn reveal(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer wants `/select,"<path>"` as a single raw argument.
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg("-R").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+        std::process::Command::new("xdg-open").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+/// Ask the cloud provider to download `path` and keep it on this computer.
+fn keep_offline(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // OneDrive Files On-Demand: +P pins the file ("Always keep on this device") and -U clears
+        // "free up space"; OneDrive then downloads it in the background.
+        let out = std::process::Command::new("attrib")
+            .args(["+P", "-U"])
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("Could not ask OneDrive to download the file: {e}"))?;
+        // attrib reports problems on stdout and often still exits 0.
+        let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !out.status.success() || !msg.is_empty() {
+            let detail = if msg.is_empty() { String::new() } else { format!(": {msg}") };
+            return Err(format!("Windows could not mark the file to keep on this device{detail}"));
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // iCloud Drive: ask the File Provider to download the file.
+        let out = std::process::Command::new("brctl").arg("download").arg(path).output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err("Could not start the download. Open the file's folder and download it with your cloud app, then sync again.".into())
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = path;
+        Err("Download the file with your cloud app, then sync again.".into())
     }
 }
