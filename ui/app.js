@@ -203,7 +203,7 @@ function heroArt(o) {
   return `
     <div class="hero-art">
       <div class="shape s-purple"></div><div class="shape s-yellow"></div><div class="shape s-blue"></div>
-      <div class="ring-float ${ringLive ? "live" : ""}" title="${ringTitle}">
+      <div class="ring-float ${ringLive ? "live" : ringPct >= 100 ? "ok" : "bad"}" title="${ringTitle}">
         <svg viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="38"/><circle class="fg" cx="42" cy="42" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - ringPct / 100)}"/></svg>
         <b>${ringPct}%</b><small>${ringSub}</small>
       </div>

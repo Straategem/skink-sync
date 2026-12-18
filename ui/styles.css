@@ -603,12 +603,17 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .tbtn[disabled] { background: var(--tan); border-color: var(--tan); box-shadow: none; cursor: default; opacity: .7; }
 .tbtn[disabled]:hover { transform: none; box-shadow: none; }
 
-/* Ring shows live progress while syncing: purple (the progress colour) + a gentle pulse. */
-.ring-float.live { background: var(--purple); animation: ringPulse 1.8s ease-in-out infinite; }
+/* Ring colour = state: green 100% in sync · yellow syncing (with a gentle pulse) ·
+   red when something is out of sync or has failed (the base .ring-float colour). */
+.ring-float.ok { background: var(--green); }
+.ring-float.live { background: var(--yellow); animation: ringPulse 1.8s ease-in-out infinite; }
+.ring-float.live b, .ring-float.live small { color: var(--ink); }
+.ring-float.live .bg { stroke: rgba(10, 16, 19, .16); }
+.ring-float.live .fg { stroke: var(--ink); }
 .ring-float.live small { text-transform: capitalize; }
 @keyframes ringPulse {
   0%, 100% { box-shadow: var(--shadow); }
-  50% { box-shadow: 0 0 0 6px rgba(90, 45, 222, 0.16), var(--shadow); }
+  50% { box-shadow: 0 0 0 6px rgba(251, 176, 10, 0.28), var(--shadow); }
 }
 
 /* ---------- Problems (files a run couldn't sync) ---------- */
