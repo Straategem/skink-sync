@@ -149,7 +149,7 @@ pill-shaped tabs, and "offset hard shadow" hovers (`3px 3px 0 ink`). Light theme
 | `--yellow` | `#fbb00a` | backup jobs, highlights, "new" pills |
 | `--green` | `#22a565` | success, verified |
 | `--tan` | `#a8937a` | neutral tiles, disabled |
-| menu bar | purple `#5a2dde` | top bar holding tabs, Report Bug / Support / Beta feedback (yellow) / version pills, New job |
+| menu bar | purple `#5a2dde` | top bar holding tabs, Report Bug / Support / Beta feedback (yellow) / Donate (red) / version pills, New job |
 
 **Type:** system UI stack — Segoe UI Variable (Windows), SF Pro (macOS), Inter/Ubuntu/Cantarell
 fallbacks. Display headings weight 800, letter-spacing about −0.04 to −0.05em. Body 14px.
@@ -190,6 +190,9 @@ lightness and control over bandwidth.
   reintroduce accounts or keys.
 - **Report Bug / Beta feedback** open the matching GitHub issue form with version and OS pre-filled;
   **Support** opens GitHub Discussions. Cloud-provider requests open the feature form.
+- **Donations:** a red ♥ **Donate** pill in the top bar, the README badge/section and
+  `.github/FUNDING.yml` (GitHub Sponsor button) all point to Ko-fi: https://ko-fi.com/straategem.
+  Donations are optional and unlock nothing in the app.
 - **Privacy:** no telemetry or analytics of any kind; the app only contacts the servers/cloud the
   user configures. File names and contents never leave the computer. Secrets live
   only in the system keychain. Settings → Privacy & security offers two wipes, both backed by Rust

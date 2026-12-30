@@ -1442,6 +1442,7 @@ function showProblems(job) {
 // Top bar: version, and links to the open-source project (bugs, help, beta feedback)
 // ---------------------------------------------------------------------------
 const REPO = "https://github.com/Straategem/skink-sync";
+const DONATE = "https://ko-fi.com/straategem";
 
 function versionLabel() {
   const v = String(snap.version || "").split(/[ .]/);
@@ -1476,6 +1477,7 @@ function renderTopbar() {
 $("#btn-bug").addEventListener("click", () => openLink(issueUrl("bug_report.yml", "[Bug] ")));
 $("#btn-support").addEventListener("click", () => openLink(`${REPO}/discussions`));
 $("#btn-feedback").addEventListener("click", () => openLink(issueUrl("beta_feedback.yml", "[Beta feedback] ")));
+$("#btn-donate").addEventListener("click", () => openLink(DONATE));
 
 // ---------------------------------------------------------------------------
 // Boot

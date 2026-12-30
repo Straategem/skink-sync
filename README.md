@@ -14,6 +14,7 @@
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-22a565"></a>
   <img alt="Windows · macOS · Linux" src="https://img.shields.io/badge/Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-0a7ff5">
   <a href="#-become-a-beta-tester"><img alt="Beta testers wanted" src="https://img.shields.io/badge/beta%20testers-wanted-fbb00a"></a>
+  <a href="https://ko-fi.com/straategem"><img alt="Support on Ko-fi" src="https://img.shields.io/badge/Ko--fi-support%20the%20project-f53c0c?logo=kofi&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -69,6 +70,12 @@ connects directly to:
 | **S3-compatible** (Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, MinIO) | ✅ Built in |
 | **IMAP e-mail** (sync a mailbox to another address, with no duplicates) | ✅ Built in |
 | **Google Drive, Dropbox, OneDrive** (direct sign-in) | 🚧 Code written; needs app registrations ([help wanted](https://github.com/Straategem/skink-sync/issues)) |
+
+## ☕ Support the project
+
+Skink Sync is free and open source, with no accounts, no ads and no tracking. If it saves you time
+(or a lost file), you can say thanks with a coffee on **[Ko-fi](https://ko-fi.com/straategem)**.
+It keeps development going. There's also a ♥ **Donate** button in the app's top bar.
 
 ## Download
 

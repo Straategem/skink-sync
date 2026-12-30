@@ -606,3 +606,8 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .upill.fb { background: var(--yellow); border-color: #ffc93d; color: var(--ink); }
 .upill.fb:hover { background: #f0a500; }
 .upill.fb svg { stroke: var(--ink); }
+
+/* Donate pill (Ko-fi) */
+.upill.donate { background: var(--red); border-color: #ff6a3d; }
+.upill.donate:hover { background: #d93408; }
+.upill.donate svg { fill: #fff; stroke: none; }
