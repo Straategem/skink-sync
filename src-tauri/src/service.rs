@@ -391,8 +391,9 @@ impl Service {
             return Err("Daily time must look like 23:30".into());
         }
         let mut c = self.config.lock().unwrap();
-        let is_new = job.id.is_empty() || !c.jobs.iter().any(|j| j.id == job.id);
-        if job.id.is_empty() {
+        // Ids are always issued here, never taken from the UI: they name files and folders.
+        let is_new = !c.jobs.iter().any(|j| j.id == job.id);
+        if is_new {
             job.id = new_id();
         }
         if is_new {
@@ -421,6 +422,7 @@ impl Service {
     }
 
     pub fn delete_job(&self, id: &str) -> Result<(), String> {
+        self.job(id)?; // only a job that exists; its id then names our own files safely
         self.stop(id);
         let mut c = self.config.lock().unwrap();
         let name = c.jobs.iter().find(|j| j.id == id).map(|j| j.name.clone()).unwrap_or_default();
@@ -489,6 +491,7 @@ impl Service {
     }
 
     pub fn versions(&self, id: &str) -> Result<Vec<VersionItem>, String> {
+        self.job(id)?;
         let (vl, vr) = self.version_stores(id);
         let mut v = versions::list(&*vl, "left");
         v.extend(versions::list(&*vr, "right"));
@@ -505,6 +508,7 @@ impl Service {
             Side::Left => (l, vl),
             Side::Right => (r, vr),
         };
+        safe_rel(version)?;
         let _g = self.run_lock.lock().unwrap();
         let orig = versions::restore(&*st, &*vstore, version)?;
         drop(_g);
@@ -519,6 +523,10 @@ impl Service {
 
     pub fn resolve(&self, id: &str, path: &str, choice: &str) -> Result<(), String> {
         let job = self.job(id)?;
+        safe_rel(path)?;
+        if !BaseState::load(&self.state_path(id)).conflicts.contains_key(path) {
+            return Err("That conflict has already been resolved".into());
+        }
         let _g = self.run_lock.lock().unwrap();
         let cancel = AtomicBool::new(false);
         let wrote = |p: &Path| self.mark_own(p);
@@ -543,6 +551,7 @@ impl Service {
     ///                  The download is the provider's own, started by the user's click.
     pub fn problem_action(&self, id: &str, rel: &str, action: &str) -> Result<String, String> {
         let job = self.job(id)?;
+        safe_rel(rel)?;
         let locals: Vec<PathBuf> = [&job.left, &job.right]
             .iter()
             .filter(|s| !s.starts_with(store::REMOTE_PREFIX))
@@ -913,6 +922,7 @@ impl Service {
         let res = self.stores(&job).and_then(|(l, r)| sync::run(&job, &*l, &*r, &self.state_path(id), &ctx, &*vl, &*vr));
 
         let paused = self.settings().paused;
+        let mut mass_delete_used = false;
         {
             let mut st = self.status.lock().unwrap();
             if let Some(s) = st.get_mut(id) {
@@ -920,6 +930,9 @@ impl Service {
                 s.last_run = Some(now_ms());
                 match &res {
                     Ok(r) => {
+                        if job.allow_mass_delete && !r.cancelled {
+                            mass_delete_used = true;
+                        }
                         s.state = "idle".into();
                         s.conflicts = r.pending_conflicts;
                         s.error = r.errors.first().cloned();
@@ -944,6 +957,14 @@ impl Service {
                     }
                 }
             }
+        }
+        if mass_delete_used {
+            // The permission covers one sync only.
+            let mut c = self.config.lock().unwrap();
+            if let Some(j) = c.jobs.iter_mut().find(|j| j.id == id) {
+                j.allow_mass_delete = false;
+            }
+            let _ = self.save_config(&c);
         }
         match &res {
             Ok(r) if r.cancelled => self.log(&job.name, "info", if paused { "Paused — will resume where it stopped" } else { "Stopped" }),
@@ -1223,5 +1244,27 @@ mod tests {
         drop(svc);
         let svc = Service::new(d.path().to_path_buf()).unwrap();
         assert_eq!(svc.activity.lock().unwrap().len(), ACTIVITY_KEEP);
+    }
+}
+
+/// A relative path handed in by the UI must stay inside the job (no `..`, drive letters, …).
+fn safe_rel(rel: &str) -> Result<(), String> {
+    match util::unsafe_rel(rel) {
+        Some(why) => Err(format!("refused: the path {why}")),
+        None if rel.trim_matches('/').is_empty() => Err("refused: empty path".into()),
+        None => Ok(()),
+    }
+}
+
+impl Service {
+    /// Whether `p` is one of the jobs' local folders or a folder inside one.
+    pub fn is_job_folder(&self, p: &Path) -> bool {
+        let Ok(p) = p.canonicalize() else { return false };
+        if !p.is_dir() {
+            return false;
+        }
+        self.config.lock().unwrap().jobs.iter().flat_map(|j| [&j.left, &j.right]).any(|root| {
+            !root.starts_with(store::REMOTE_PREFIX) && Path::new(root.as_str()).canonicalize().map_or(false, |r| p.starts_with(r))
+        })
     }
 }

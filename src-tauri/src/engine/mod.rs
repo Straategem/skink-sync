@@ -12,3 +12,5 @@ pub mod util;
 pub mod verify;
 pub mod versions;
 mod e2e;
+#[cfg(test)]
+mod mail_e2e;

@@ -19,6 +19,9 @@ pub struct Scan {
     pub ignored: HashSet<String>,
     /// Folders that could not be listed: everything below them is left alone.
     pub unreadable: Vec<String>,
+    /// Files skipped because their name is unsafe here (could escape the folder, or is not a
+    /// valid name on this system): "name — reason". Never synced, never treated as deleted.
+    pub rejected: Vec<String>,
 }
 
 impl Scan {
@@ -33,8 +36,17 @@ pub fn scan(store: &dyn Store, f: &Compiled, cancel: &AtomicBool, mut tick: impl
     let mut out = Scan::default();
     let skip_dir = |rel: &str, name: &str| f.exclude_dir(rel, name);
     store.walk("", cancel, &skip_dir, &mut |item| match item {
-        Item::Unreadable(rel) => out.unreadable.push(rel),
+        Item::Unreadable(rel) => {
+            if super::util::unsafe_rel(&rel).is_none() {
+                out.unreadable.push(rel)
+            }
+        }
         Item::File { rel, size, mtime } => {
+            if let Some(why) = super::util::unsafe_rel(&rel) {
+                out.rejected.push(format!("{rel}: skipped, the name {why}"));
+                out.ignored.insert(rel);
+                return;
+            }
             let name = rel.rsplit('/').next().unwrap_or(&rel);
             if f.exclude_file(&rel, name) {
                 return;

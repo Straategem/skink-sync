@@ -118,13 +118,13 @@ fn parse_multistatus(r: impl BufRead) -> Result<Vec<DavEntry>, String> {
         match ev {
             Event::Start(ref e) | Event::Empty(ref e) => {
                 let empty = matches!(ev, Event::Empty(_));
-                match e.local_name().as_ref() {
-                    b"response" if !empty => cur = Some((String::new(), DavEntry::default())),
-                    b"href" if !empty => field = Field::Href,
-                    b"getcontentlength" if !empty => field = Field::Len,
-                    b"getlastmodified" if !empty => field = Field::Mod,
-                    b"resourcetype" if !empty => in_type = true,
-                    b"collection" if in_type => {
+                match e.local_name().into_inner() {
+                    "response" if !empty => cur = Some((String::new(), DavEntry::default())),
+                    "href" if !empty => field = Field::Href,
+                    "getcontentlength" if !empty => field = Field::Len,
+                    "getlastmodified" if !empty => field = Field::Mod,
+                    "resourcetype" if !empty => in_type = true,
+                    "collection" if in_type => {
                         if let Some((_, d)) = cur.as_mut() {
                             d.dir = true;
                         }
@@ -133,25 +133,20 @@ fn parse_multistatus(r: impl BufRead) -> Result<Vec<DavEntry>, String> {
                 }
                 text.clear();
             }
-            Event::Text(t) => {
+            Event::Text(_) | Event::CData(_) | Event::GeneralRef(_) => {
                 if field != Field::None {
-                    text.push_str(&t.unescape().map_err(|e| format!("unreadable reply from the server ({e})"))?);
-                }
-            }
-            Event::CData(t) => {
-                if field != Field::None {
-                    text.push_str(&String::from_utf8_lossy(&t));
+                    super::s3::xml_text(&ev, &mut text)?;
                 }
             }
             Event::End(ref e) => {
-                match e.local_name().as_ref() {
-                    b"response" => {
+                match e.local_name().into_inner() {
+                    "response" => {
                         if let Some((href, mut d)) = cur.take() {
                             d.path = href_path(&href);
                             out.push(d);
                         }
                     }
-                    b"resourcetype" => in_type = false,
+                    "resourcetype" => in_type = false,
                     _ => {}
                 }
                 if let Some((href, d)) = cur.as_mut() {

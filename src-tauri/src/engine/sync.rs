@@ -149,9 +149,12 @@ impl Planner<'_> {
         Ok(match (self.entry(s, p), rec) {
             (Some(e), Some(r)) => {
                 let m = if s == Side::Left { r.lm } else { r.rm };
-                if e.size == r.size && e.mtime == m {
+                // A store whose listed sizes are only estimates (IMAP) is judged by date alone:
+                // its items never change in place, and the record holds the exact size.
+                let size_ok = e.size == r.size || !self.store(s).sizes_exact();
+                if size_ok && e.mtime == m {
                     Unchanged
-                } else if e.size == r.size && self.hash(s, p)? == r.hash {
+                } else if size_ok && self.hash(s, p)? == r.hash {
                     Touched
                 } else {
                     Modified
@@ -171,13 +174,17 @@ impl Planner<'_> {
             Some(rec) if rec.size == r.size && rec.rm == r.mtime => rec.hash.clone(),
             _ => self.hash(Side::Left, p)?,
         };
-        Ok(Record { size: l.size, hash, lm: l.mtime, rm: r.mtime })
+        // Keep an exact size: prefer the side whose listing reports real byte counts.
+        let size = if self.left.sizes_exact() || !self.right.sizes_exact() { l.size } else { r.size };
+        Ok(Record { size, hash, lm: l.mtime, rm: r.mtime })
     }
 
     fn same_content(&mut self, p: &str) -> Result<bool, String> {
         let (l, r) = (self.entry(Side::Left, p), self.entry(Side::Right, p));
         match (l, r) {
-            (Some(l), Some(r)) if l.size == r.size => Ok(self.hash(Side::Left, p)? == self.hash(Side::Right, p)?),
+            (Some(l), Some(r)) if l.size == r.size || !self.left.sizes_exact() || !self.right.sizes_exact() => {
+                Ok(self.hash(Side::Left, p)? == self.hash(Side::Right, p)?)
+            }
             _ => Ok(false),
         }
     }
@@ -667,6 +674,17 @@ fn analyse(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
     let ops = planner.plan()?;
     // Turn whole-file copy+delete pairs that are really renames into cheap moves.
     let ops = detect_renames(ops, &base, left, right, ctx);
+    // Safety net 2: a server or share that suddenly lists only a few files (broken, hostile or
+    // half-mounted) must not delete most of what was synced, unless the user said so.
+    let deletes = ops.iter().filter(|o| matches!(o, Op::Delete { .. })).count();
+    if mass_delete(deletes, base.records.len()) && !job.allow_mass_delete {
+        return Err(format!(
+            "This sync would delete {deletes} of {} synced files, so Skink Sync stopped to be safe. \
+             Check with \"Preview next sync\". If the deletions are intended, edit the job and turn on \
+             \"Allow the next sync to delete many files\".",
+            base.records.len()
+        ));
+    }
     Ok(Analysis { base, ls, rs, ops })
 }
 
@@ -805,6 +823,9 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
 
     let mut state = exec.state.into_inner().unwrap();
     let mut report = exec.report.into_inner().unwrap();
+    for r in ls.rejected.iter().chain(rs.rejected.iter()) {
+        report.errors.push(r.clone());
+    }
     report.cancelled = ctx.cancel.load(Ordering::Relaxed);
     report.pending_conflicts = state.conflicts.len() as u32;
     report.finished = now_ms();
@@ -1134,5 +1155,23 @@ mod tests {
         let r = go(&t);
         assert_eq!((r.copied, r.deleted), (0, 0));
         assert!(read(&t.r, "big.bin").is_some());
+    }
+}
+
+/// More than half of the synced files, and at least this many, counts as a mass deletion.
+pub const MASS_DELETE_MIN: usize = 50;
+
+fn mass_delete(deletes: usize, synced: usize) -> bool {
+    deletes >= MASS_DELETE_MIN && deletes * 2 > synced
+}
+
+#[cfg(test)]
+mod mass_delete_tests {
+    #[test]
+    fn thresholds() {
+        assert!(!super::mass_delete(49, 60));
+        assert!(!super::mass_delete(60, 200));
+        assert!(super::mass_delete(60, 100));
+        assert!(super::mass_delete(500, 500));
     }
 }

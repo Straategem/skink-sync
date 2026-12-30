@@ -129,11 +129,10 @@ fn walk_xml(body: impl std::io::BufRead, mut f: impl FnMut(&str, &str)) -> Resul
     loop {
         match r.read_event_into(&mut buf).map_err(|e| format!("unreadable reply from the server ({e})"))? {
             Event::Start(e) => {
-                path.push(String::from_utf8_lossy(e.local_name().as_ref()).into_owned());
+                path.push(e.local_name().into_inner().to_string());
                 text.clear();
             }
-            Event::Text(t) => text.push_str(&t.unescape().map_err(|e| format!("unreadable reply from the server ({e})"))?),
-            Event::CData(t) => text.push_str(&String::from_utf8_lossy(&t)),
+            ev @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_)) => xml_text(&ev, &mut text)?,
             Event::End(_) => {
                 // Skip the root element in the path: "ListBucketResult/Contents/Key" -> "Contents/Key".
                 let p = path.iter().skip(1).map(String::as_str).collect::<Vec<_>>().join("/");
@@ -849,4 +848,25 @@ mod tests {
             top.send("DELETE", Some(&k), &[], &[], Body::Empty).unwrap();
         }
     }
+}
+
+/// Text of an XML text or entity-reference event (quick-xml reports `&amp;` etc. separately).
+pub fn xml_text(ev: &quick_xml::events::Event, out: &mut String) -> Result<(), String> {
+    use quick_xml::events::Event;
+    let bad = |e: &dyn std::fmt::Display| format!("unreadable reply from the server ({e})");
+    match ev {
+        Event::Text(t) => out.push_str(t),
+        Event::CData(t) => out.push_str(t),
+        Event::GeneralRef(r) => {
+            if let Some(c) = r.resolve_char_ref().map_err(|e| bad(&e))? {
+                out.push(c);
+            } else {
+                let name: &str = r;
+                let s = quick_xml::escape::resolve_predefined_entity(name).ok_or_else(|| bad(&format!("unknown entity &{name};")))?;
+                out.push_str(s);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }

@@ -62,7 +62,7 @@ pub fn verify(job: &Job, left: &dyn Store, right: &dyn Store, throttle: &Throttl
         rep.checked += 1;
         match (ls.files.get(p), rs.files.get(p)) {
             (Some(a), Some(b)) => {
-                if a.size != b.size {
+                if a.size != b.size && left.sizes_exact() && right.sizes_exact() {
                     bad += 1;
                     push(&mut rep.mismatched, p.clone());
                     continue;

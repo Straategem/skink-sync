@@ -25,6 +25,17 @@
 //! this works today with providers that still allow an app password (Fastmail, iCloud, Yahoo,
 //! self-hosted, most independent hosts); OAuth sign-in rides on the later cloud-drive work.
 
+//! Finding a message again (to download or delete it) goes through an **index** built while
+//! listing a mailbox: file name → server UID, tied to the mailbox's UIDVALIDITY. Searching by
+//! Message-ID alone is not enough: mail without a Message-ID gets a hashed name, and odd
+//! characters in an id are replaced in the file name, so neither can be searched for.
+//!
+//! **Sizes:** a server's RFC822.SIZE is only a hint (Exchange/Outlook estimate it, some servers
+//! count only the body). Listings use it — it is stable, so it is fine for spotting changes — but
+//! [`Store::stat`] downloads the message and reports its exact byte count, which is what copies
+//! are checked against. The downloaded bytes are kept briefly so a copy fetches a message once.
+
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +70,24 @@ pub struct Imap {
     /// Root mailbox subtree (root-relative paths hang off this); "" = the whole account.
     root: String,
     sess: Mutex<Option<Sess>>,
+    /// Root-relative message path → its UID, from the last listing of its mailbox.
+    index: Mutex<HashMap<String, Loc>>,
+    /// Server mailbox name → the UIDVALIDITY it was indexed at.
+    indexed: Mutex<HashMap<String, u32>>,
+    /// Recently downloaded messages (rel, bytes, internal date), newest last, so stat → copy →
+    /// re-check fetches each message once. Bounded by [`BODY_CACHE_BYTES`].
+    bodies: Mutex<Vec<(String, Vec<u8>, i64)>>,
 }
+
+#[derive(Clone, Copy)]
+struct Loc {
+    uid: u32,
+    validity: u32,
+}
+
+/// Largest message Skink Sync will download (mail servers usually cap at 25–150 MB).
+const MAX_MESSAGE_BYTES: u64 = 256 * 1024 * 1024;
+const BODY_CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------------------------
 // Errors
@@ -100,11 +128,14 @@ fn connect(cfg: &Cfg) -> Result<Sess, String> {
         .login(&cfg.user, &cfg.password)
         .map_err(|(e, _)| format!("Sign-in to {} failed ({e}). Gmail and Outlook now need an app password or OAuth, not your normal password.", cfg.host))?;
     // Discover the hierarchy separator; the reference "" with an empty mailbox returns just it.
-    let delim = s
-        .list(Some(""), Some(""))
-        .ok()
-        .and_then(|names| names.iter().find_map(|n| n.delimiter().and_then(|d| d.chars().next())))
-        .unwrap_or('/');
+    // Not every server answers that (GreenMail, some older ones), so fall back to the separator
+    // reported with any real mailbox.
+    let from_list = |s: &mut ImapSession, pattern: &str| {
+        s.list(Some(""), Some(pattern))
+            .ok()
+            .and_then(|names| names.iter().find_map(|n| n.delimiter().and_then(|d| d.chars().next())))
+    };
+    let delim = from_list(&mut s, "").or_else(|| from_list(&mut s, "*")).unwrap_or('/');
     Ok(Sess { s, delim })
 }
 
@@ -265,10 +296,40 @@ fn dt_to_ns(dt: DateTime<FixedOffset>) -> i64 {
     dt.timestamp_nanos_opt().unwrap_or_else(|| dt.timestamp().saturating_mul(1_000_000_000))
 }
 
-/// A key identifying a message when it has no Message-ID: its date, subject and size.
-fn envelope_key(date: Option<&[u8]>, subject: Option<&[u8]>, size: u64) -> String {
+/// A key identifying a message when it has no Message-ID: its Date header, subject and sender.
+/// Deliberately not its size: servers report sizes differently, and the key must give the same
+/// name on every server or a backup would copy the message again on every run.
+fn envelope_key(date: Option<&[u8]>, subject: Option<&[u8]>, from: &str) -> String {
     let field = |f: Option<&[u8]>| f.map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();
-    format!("{}|{}|{}", field(date), field(subject), size)
+    format!("{}|{}|{}", field(date), field(subject), from.to_ascii_lowercase())
+}
+
+/// `mailbox@host` of the first From address of a fetched message, or "".
+fn from_of(f: &imap::types::Fetch) -> String {
+    f.envelope()
+        .and_then(|e| e.from.as_ref())
+        .and_then(|v| v.first())
+        .map(|a| {
+            let part = |p: Option<&[u8]>| p.map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            format!("{}@{}", part(a.mailbox), part(a.host))
+        })
+        .unwrap_or_default()
+}
+
+/// The file name a listed message gets, before de-duplication.
+fn message_name(f: &imap::types::Fetch) -> String {
+    let env = f.envelope();
+    let mid = env.and_then(|e| e.message_id);
+    file_id(mid, &envelope_key(env.and_then(|e| e.date), env.and_then(|e| e.subject), &from_of(f)))
+}
+
+/// Root-relative path of a message `id` in folder `rel_dir`.
+fn message_rel(rel_dir: &str, id: &str) -> String {
+    if rel_dir.is_empty() {
+        format!("{id}.eml")
+    } else {
+        format!("{rel_dir}/{id}.eml")
+    }
 }
 
 /// An IMAP search token for a Message-ID (the inner text; IMAP matches it as a substring).
@@ -294,6 +355,140 @@ impl Imap {
             size: f.size.unwrap_or(0) as u64,
             mtime: f.internal_date().map(dt_to_ns).unwrap_or(0),
         }))
+    }
+
+    /// Make sure `mbox` exists, creating its parents first (some servers refuse to create
+    /// `Archive.2024` before `Archive`).
+    fn ensure_mailbox(s: &mut Sess, mbox: &str) -> Result<(), Fail> {
+        if s.s.examine(mbox).is_ok() {
+            return Ok(());
+        }
+        let delim = s.delim.to_string();
+        let parts: Vec<&str> = mbox.split(delim.as_str()).collect();
+        for i in 1..=parts.len() {
+            let m = parts[..i].join(&delim);
+            if s.s.examine(&m).is_err() {
+                if let Err(e) = s.s.create(&m) {
+                    if s.s.examine(&m).is_err() {
+                        let _ = e;
+                        return Err(Fail::Op(format!(
+                            "mailbox {m} exists on the server but cannot hold messages (a folder-only mailbox); create it as a normal mailbox in your mail app"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// List the currently examined/selected mailbox `server_mbox` (folder `rel_dir`), record every
+    /// message in the index, and hand each to `out`. Two messages that would get the same name
+    /// (the same Message-ID delivered twice, or two id-less messages with the same envelope) get
+    /// `~<uid>` on the later one, so neither is hidden.
+    fn index_mailbox(&self, s: &mut Sess, server_mbox: &str, rel_dir: &str, validity: u32, exists: u32, out: &mut dyn FnMut(Item)) -> Result<(), Fail> {
+        let mut found: HashMap<String, Loc> = HashMap::new();
+        if exists > 0 {
+            let fetches = s.s.fetch("1:*", "(UID RFC822.SIZE INTERNALDATE ENVELOPE)").map_err(|e| classify(e, &format!("read {server_mbox}")))?;
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut list: Vec<&imap::types::Fetch> = fetches.iter().filter(|f| f.uid.is_some()).collect();
+            list.sort_by_key(|f| f.uid);
+            for f in list {
+                let uid = f.uid.unwrap();
+                let mut id = message_name(f);
+                if !seen.insert(id.clone()) {
+                    id = format!("{id}~{uid}");
+                    seen.insert(id.clone());
+                }
+                let rel = message_rel(rel_dir, &id);
+                found.insert(rel.clone(), Loc { uid, validity });
+                out(Item::File { rel, size: f.size.unwrap_or(0) as u64, mtime: f.internal_date().map(dt_to_ns).unwrap_or(0) });
+            }
+        }
+        let mut index = self.index.lock().unwrap();
+        index.retain(|k, _| split_rel(k).0 != rel_dir);
+        index.extend(found);
+        self.indexed.lock().unwrap().insert(server_mbox.to_string(), validity);
+        Ok(())
+    }
+
+    /// Open the mailbox holding `rel` (read-only unless `select`) and find the message's UID:
+    /// from the index (listing the mailbox first if it has not been listed under its current
+    /// UIDVALIDITY), else by Message-ID search for mail that arrived after the listing.
+    fn locate(&self, s: &mut Sess, rel: &str, select: bool) -> Result<Option<u32>, Fail> {
+        let rel = rel.trim_matches('/');
+        let (dir, id) = split_rel(rel);
+        let mbox = self.mailbox(s.delim, &dir);
+        let opened = if select { s.s.select(&mbox) } else { s.s.examine(&mbox) };
+        let mb = match opened {
+            Ok(mb) => mb,
+            Err(imap::Error::Io(e)) => return Err(Fail::Conn(format!("open {mbox}: connection error ({e})"))),
+            Err(imap::Error::ConnectionLost) => return Err(Fail::Conn(format!("open {mbox}: the server closed the connection"))),
+            Err(_) => return Ok(None), // no such mailbox => no such message
+        };
+        let validity = mb.uid_validity.unwrap_or(0);
+        if self.indexed.lock().unwrap().get(&mbox) != Some(&validity) {
+            self.index_mailbox(s, &mbox, &dir, validity, mb.exists, &mut |_| {})?;
+        }
+        if let Some(l) = self.index.lock().unwrap().get(rel) {
+            if l.validity == validity {
+                return Ok(Some(l.uid));
+            }
+        }
+        if id.starts_with("nomsgid-") || id.contains('~') {
+            return Ok(None);
+        }
+        // Arrived since the listing (or written by this run): find it by Message-ID, and make
+        // sure the match really has this name (IMAP search matches substrings).
+        let q = format!("HEADER MESSAGE-ID \"{}\"", search_token(&id).replace('"', ""));
+        let uids = s.s.uid_search(&q).map_err(|e| classify(e, "search"))?;
+        let mut uids: Vec<u32> = uids.into_iter().collect();
+        uids.sort();
+        for uid in uids {
+            let fetches = s.s.uid_fetch(uid.to_string(), "(UID ENVELOPE)").map_err(|e| classify(e, "read message"))?;
+            if fetches.iter().next().map(|f| message_name(f) == id).unwrap_or(false) {
+                self.index.lock().unwrap().insert(rel.to_string(), Loc { uid, validity });
+                return Ok(Some(uid));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Download a message: bytes and internal date. Uses the recent-download cache.
+    fn fetch_body(&self, rel: &str) -> Result<Option<(Vec<u8>, i64)>, String> {
+        let rel = rel.trim_matches('/').to_string();
+        if let Some((_, b, t)) = self.bodies.lock().unwrap().iter().find(|(r, _, _)| *r == rel) {
+            return Ok(Some((b.clone(), *t)));
+        }
+        let got = self.with(|s| {
+            let Some(uid) = self.locate(s, &rel, false)? else { return Ok(None) };
+            // Refuse absurd sizes before downloading: the whole message is held in memory.
+            let sz = s.s.uid_fetch(uid.to_string(), "RFC822.SIZE").map_err(|e| classify(e, "read message"))?;
+            if let Some(n) = sz.iter().find_map(|f| f.size) {
+                if n as u64 > MAX_MESSAGE_BYTES {
+                    return Err(Fail::Op(format!("message is {} MB, over the {} MB limit for e-mail sync", n as u64 / 1_048_576, MAX_MESSAGE_BYTES / 1_048_576)));
+                }
+            }
+            let fetches = s.s.uid_fetch(uid.to_string(), "(INTERNALDATE BODY.PEEK[])").map_err(|e| classify(e, "download message"))?;
+            let Some(f) = fetches.iter().next() else { return Ok(None) };
+            let body = f.body().or_else(|| f.text()).ok_or_else(|| Fail::Op("the server returned an empty message".into()))?.to_vec();
+            Ok(Some((body, f.internal_date().map(dt_to_ns).unwrap_or(0))))
+        })?;
+        if let Some((ref b, t)) = got {
+            let mut cache = self.bodies.lock().unwrap();
+            cache.retain(|(r, _, _)| *r != rel);
+            cache.push((rel, b.clone(), t));
+            // Keep the newest; drop the oldest until under the cap.
+            while cache.len() > 1 && cache.iter().map(|(_, b, _)| b.len()).sum::<usize>() > BODY_CACHE_BYTES {
+                cache.remove(0);
+            }
+        }
+        Ok(got)
+    }
+
+    fn forget(&self, rel: &str) {
+        let rel = rel.trim_matches('/');
+        self.index.lock().unwrap().remove(rel);
+        self.bodies.lock().unwrap().retain(|(r, _, _)| r != rel);
     }
 }
 
@@ -357,96 +552,73 @@ impl Store for Imap {
                         continue;
                     }
                 };
-                if mb.exists == 0 {
-                    continue;
-                }
-                let fetches = s.s.fetch("1:*", "(RFC822.SIZE INTERNALDATE ENVELOPE)").map_err(|e| classify(e, &format!("read {server_mbox}")))?;
-                for f in fetches.iter() {
-                    let size = f.size.unwrap_or(0) as u64;
-                    let mtime = f.internal_date().map(dt_to_ns).unwrap_or(0);
-                    let env = f.envelope();
-                    let mid = env.and_then(|e| e.message_id);
-                    let id = file_id(mid, &envelope_key(env.and_then(|e| e.date), env.and_then(|e| e.subject), size));
-                    let rel = if rel_dir.is_empty() { format!("{id}.eml") } else { format!("{rel_dir}/{id}.eml") };
-                    out(Item::File { rel, size, mtime });
-                }
+                self.index_mailbox(s, &server_mbox, &rel_dir, mb.uid_validity.unwrap_or(0), mb.exists, &mut *out)?;
             }
             Ok(())
         })
     }
 
     fn stat(&self, rel: &str) -> Result<Option<Meta>, String> {
-        let (dir, id) = split_rel(rel);
-        self.with(|s| {
-            let mbox = self.mailbox(s.delim, &dir);
-            if s.s.examine(&mbox).is_err() {
-                return Ok(None);
-            }
-            match Self::uid_of(s, &id)? {
-                Some(uid) => Self::meta_of_uid(s, uid),
-                None => Ok(None),
-            }
-        })
+        // Exact size, from the message itself (see the module notes on RFC822.SIZE).
+        Ok(self.fetch_body(rel)?.map(|(b, t)| Meta { size: b.len() as u64, mtime: t }))
+    }
+
+    fn sizes_exact(&self) -> bool {
+        false
     }
 
     fn open_read(&self, rel: &str) -> Result<Box<dyn Read + Send + '_>, String> {
-        let (dir, id) = split_rel(rel);
-        let bytes = self.with(|s| {
-            let mbox = self.mailbox(s.delim, &dir);
-            s.s.examine(&mbox).map_err(|e| classify(e, &format!("cannot open {mbox}")))?;
-            let uid = Self::uid_of(s, &id)?.ok_or_else(|| Fail::Op(format!("message {id} is no longer on the server")))?;
-            let fetches = s.s.uid_fetch(uid.to_string(), "(BODY.PEEK[])").map_err(|e| classify(e, "download message"))?;
-            let body = fetches.iter().next().and_then(|f| f.body().or_else(|| f.text())).ok_or_else(|| Fail::Op("the server returned an empty message".into()))?;
-            Ok(body.to_vec())
-        })?;
+        let (_, id) = split_rel(rel);
+        let (bytes, _) = self.fetch_body(rel)?.ok_or_else(|| format!("message {id} is no longer on the server"))?;
         Ok(Box::new(Cursor::new(bytes)))
     }
 
     fn write(&self, rel: &str, src: &mut dyn Read, size: u64, mtime: i64) -> Result<Meta, String> {
-        let (dir, _id) = split_rel(rel);
+        let rel = rel.trim_matches('/').to_string();
+        let (dir, id) = split_rel(&rel);
         let mut raw = Vec::with_capacity(size.min(16 * 1024 * 1024) as usize);
         src.take(size).read_to_end(&mut raw).map_err(|e| format!("cannot read message: {e}"))?;
         let mid = message_id_in(&raw);
         self.with(|s| {
             let mbox = self.mailbox(s.delim, &dir);
-            // Make sure the mailbox exists (CREATE is a no-op error if it already does).
-            if s.s.select(&mbox).is_err() {
-                let _ = s.s.create(&mbox);
-                s.s.select(&mbox).map_err(|e| classify(e, &format!("cannot open mailbox {mbox}")))?;
-            }
-            // Idempotent: if this exact message is already here, do nothing (never duplicate).
-            if let Some(ref id) = mid {
-                if let Some(uid) = Self::uid_of(s, id)? {
-                    if let Some(m) = Self::meta_of_uid(s, uid)? {
-                        return Ok(m);
-                    }
+            Self::ensure_mailbox(s, &mbox)?;
+            // Idempotent: if this message is already here, do nothing (never duplicate). By name
+            // first (covers mail without a Message-ID), then by its real Message-ID.
+            let existing = match self.locate(s, &rel, true)? {
+                Some(uid) => Some(uid),
+                None => match mid {
+                    Some(ref m) => Self::uid_of(s, m)?,
+                    None => None,
+                },
+            };
+            if let Some(uid) = existing {
+                if let Some(m) = Self::meta_of_uid(s, uid)? {
+                    return Ok(m);
                 }
             }
+            let next = s.s.select(&mbox).map_err(|e| classify(e, &format!("cannot open mailbox {mbox}")))?.uid_next.unwrap_or(1);
             s.s
                 .append_with_flags_and_date(&mbox, &raw, &[], Some(ns_to_dt(mtime)))
                 .map_err(|e| classify(e, &format!("cannot store message in {mbox}")))?;
-            // Return the server's own view so the recorded size/date match the next scan.
-            if let Some(ref id) = mid {
-                if let Some(uid) = Self::uid_of(s, id)? {
-                    if let Some(m) = Self::meta_of_uid(s, uid)? {
-                        return Ok(m);
-                    }
-                }
+            // Return the server's own view so the recorded size/date match the next listing.
+            let validity = s.s.select(&mbox).map_err(|e| classify(e, &format!("cannot open mailbox {mbox}")))?.uid_validity.unwrap_or(0);
+            let fetches = s.s.uid_fetch(format!("{next}:*"), "(UID RFC822.SIZE INTERNALDATE ENVELOPE)").map_err(|e| classify(e, "read message"))?;
+            let mut new: Vec<&imap::types::Fetch> = fetches.iter().filter(|f| f.uid.map_or(false, |u| u >= next)).collect();
+            new.sort_by_key(|f| f.uid);
+            let pick = new.iter().find(|f| message_name(f) == id).or(new.last());
+            if let Some(f) = pick {
+                self.index.lock().unwrap().insert(rel.clone(), Loc { uid: f.uid.unwrap(), validity });
+                return Ok(Meta { size: f.size.unwrap_or(raw.len() as u32) as u64, mtime: f.internal_date().map(dt_to_ns).unwrap_or(mtime) });
             }
             Ok(Meta { size: raw.len() as u64, mtime })
         })
     }
 
     fn delete(&self, rel: &str) -> Result<(), String> {
-        let (dir, id) = split_rel(rel);
-        self.with(|s| {
-            let mbox = self.mailbox(s.delim, &dir);
-            if s.s.select(&mbox).is_err() {
-                return Ok(()); // mailbox gone => message gone
-            }
-            let uid = match Self::uid_of(s, &id)? {
+        let r = self.with(|s| {
+            let uid = match self.locate(s, rel, true)? {
                 Some(u) => u,
-                None => return Ok(()),
+                None => return Ok(()), // already gone
             };
             s.s.uid_store(uid.to_string(), "+FLAGS (\\Deleted)").map_err(|e| classify(e, "delete message"))?;
             // UID EXPUNGE where supported, else a plain EXPUNGE (only our \Deleted message is flagged).
@@ -454,7 +626,9 @@ impl Store for Imap {
                 let _ = s.s.expunge();
             }
             Ok(())
-        })
+        });
+        self.forget(rel);
+        r
     }
 
     fn rename(&self, from: &str, to: &str) -> Result<(), String> {
@@ -549,6 +723,9 @@ pub fn open(c: &Connection, s: &Secret, path: &str) -> Result<Box<dyn Store>, St
         cfg,
         root: path.trim_matches('/').to_string(),
         sess: Mutex::new(None),
+        index: Mutex::new(HashMap::new()),
+        indexed: Mutex::new(HashMap::new()),
+        bodies: Mutex::new(Vec::new()),
     }))
 }
 
@@ -575,11 +752,11 @@ mod tests {
         // Odd characters are replaced so the name is filesystem-safe.
         assert_eq!(file_id(Some(b"<a/b:c?d>"), "k"), "a_b_c_d");
         // No message-id => a deterministic hash of the envelope key.
-        let a = file_id(None, "2025|Hello|42");
-        let b = file_id(None, "2025|Hello|42");
+        let a = file_id(None, &envelope_key(Some(b"Mon, 2 Dec 2024"), Some(b"Hello"), "A@B.com"));
+        let b = file_id(None, &envelope_key(Some(b"Mon, 2 Dec 2024"), Some(b"Hello"), "a@b.com"));
         assert_eq!(a, b);
         assert!(a.starts_with("nomsgid-"));
-        assert_ne!(a, file_id(None, "2025|Other|42"));
+        assert_ne!(a, file_id(None, &envelope_key(Some(b"Mon, 2 Dec 2024"), Some(b"Other"), "a@b.com")));
     }
 
     #[test]

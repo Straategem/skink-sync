@@ -203,9 +203,9 @@ function heroArt(o) {
   return `
     <div class="hero-art">
       <div class="shape s-purple"></div><div class="shape s-yellow"></div><div class="shape s-blue"></div>
-      <div class="ring-float ${ringLive ? "live" : ringPct >= 100 ? "ok" : "bad"}" title="${ringTitle}">
+      <div class="ring-float ${ringLive ? "live" : ringPct >= 100 ? "ok" : "bad"}" title="${esc(ringTitle)}">
         <svg viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="38"/><circle class="fg" cx="42" cy="42" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - ringPct / 100)}"/></svg>
-        <b>${ringPct}%</b><small>${ringSub}</small>
+        <b>${ringPct}%</b><small>${esc(ringSub)}</small>
       </div>
       <div class="overview">
         <div class="overview-head"><img class="brand-logo" src="brand-mark.png" alt="" /> Skink Sync Overview
@@ -243,7 +243,7 @@ function statusLine(j) {
   if (st.state === "running" && st.progress) {
     const p = st.progress;
     if (p.phase === "Analysing" || p.phase === "Comparing")
-      return { cls: "", dot: "run", html: `<b>${p.phase}</b> · ${p.done.toLocaleString()} files checked` };
+      return { cls: "", dot: "run", html: `<b>${esc(p.phase)}</b> · ${p.done.toLocaleString()} files checked` };
     if (p.phase === "Verifying")
       return { cls: "", dot: "run", html: `<b>Verifying</b> · ${p.done} of ${p.total}` };
     const cur = p.current ? ` · ${esc(p.current.split("/").pop())}` : "";
@@ -258,7 +258,7 @@ function statusLine(j) {
   if (r.errors && r.errors.length) {
     const n = r.errors.length, first = splitProblem(r.errors[0]);
     const name = (first.path.split("/").pop() || first.reason);
-    return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} · <b>${n} file${n > 1 ? "s" : ""} couldn't sync</b>${n === 1 ? ` (${esc(name)})` : ""} · <button class="link-inline" data-act="problems" data-id="${j.id}">See why &amp; fix</button>${retry}` };
+    return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} · <b>${n} file${n > 1 ? "s" : ""} couldn't sync</b>${n === 1 ? ` (${esc(name)})` : ""} · <button class="link-inline" data-act="problems" data-id="${esc(j.id)}">See why &amp; fix</button>${retry}` };
   }
   return { cls: "", dot: st.conflicts ? "warn" : "ok", html: `<b>Up to date</b> · synced ${ago(st.last_run)} · ${r.files.toLocaleString()} files` };
 }
@@ -315,23 +315,23 @@ function jobCard(j) {
   if (j.enabled && !j.paused && st.watching) badges.push(`<span class="badge" title="Real-time monitoring">${ICON.eye} Live</span>`);
   if (j.enabled && !j.paused && st.next_run && !running) badges.push(`<span class="badge" title="Next scheduled check">${ICON.clock} ${until(st.next_run)}</span>`);
   if (j.verify) badges.push(`<span class="badge ok" title="Every copy is checked with BLAKE3 checksums">${ICON.shield} Verified</span>`);
-  if (st.conflicts) badges.push(`<span class="badge warn" data-act="conflicts" data-id="${j.id}">${ICON.alert} ${st.conflicts} conflict${st.conflicts > 1 ? "s" : ""}</span>`);
+  if (st.conflicts) badges.push(`<span class="badge warn" data-act="conflicts" data-id="${esc(j.id)}">${ICON.alert} ${st.conflicts} conflict${st.conflicts > 1 ? "s" : ""}</span>`);
   const probs = jobProblems(j).length;
-  if (probs) badges.push(`<span class="badge warn" data-act="problems" data-id="${j.id}" title="Files the last sync couldn't copy — click to see why and fix">${ICON.alert} ${probs} problem${probs > 1 ? "s" : ""}</span>`);
+  if (probs) badges.push(`<span class="badge warn" data-act="problems" data-id="${esc(j.id)}" title="Files the last sync couldn't copy — click to see why and fix">${ICON.alert} ${probs} problem${probs > 1 ? "s" : ""}</span>`);
   // Transport: tape-recorder style. A paused job holds (the fix for folders that never go quiet,
   // like OneDrive, where a plain stop would just re-trigger); Resume starts a catch-up run.
   const action = j.paused
-    ? `<span class="transport"><button class="tbtn resume" data-act="jobresume" data-id="${j.id}" title="Resume this job">${ICON.play}<span>Resume</span></button></span>`
+    ? `<span class="transport"><button class="tbtn resume" data-act="jobresume" data-id="${esc(j.id)}" title="Resume this job">${ICON.play}<span>Resume</span></button></span>`
     : running || st.state === "queued"
-    ? `<span class="transport"><button class="tbtn stop" data-act="jobpause" data-id="${j.id}" title="Stop and hold this job">${ICON.stop}<span>Stop</span></button></span>`
-    : `<span class="transport"><button class="tbtn play" data-act="run" data-id="${j.id}" ${j.enabled ? "" : "disabled"} title="Sync now">${ICON.play}<span>Sync now</span></button></span>`;
+    ? `<span class="transport"><button class="tbtn stop" data-act="jobpause" data-id="${esc(j.id)}" title="Stop and hold this job">${ICON.stop}<span>Stop</span></button></span>`
+    : `<span class="transport"><button class="tbtn play" data-act="run" data-id="${esc(j.id)}" ${j.enabled ? "" : "disabled"} title="Sync now">${ICON.play}<span>Sync now</span></button></span>`;
   const two = j.mode === "two_way";
   return `
   <div class="job m-${j.mode} ${j.enabled ? "" : "disabled"}">
     <div class="job-top">
       <div class="job-icon">${ICON[m.icon]}</div>
       <div class="job-title"><h3>${esc(j.name)}</h3><span>${m.label}</span></div>
-      <button class="icon-btn" data-act="menu" data-id="${j.id}" aria-label="More">${ICON.more}</button>
+      <button class="icon-btn" data-act="menu" data-id="${esc(j.id)}" aria-label="More">${ICON.more}</button>
     </div>
     <div class="job-body">
       <div class="route ${two ? "two" : "one"}">
@@ -715,7 +715,7 @@ function editConnection(existing, onSaved, kind = "") {
       ${toggle("path_style", "Path-style addresses", "Needed by MinIO and many NAS or self-hosted S3 servers.", o.path_style === "1")}`;
     if (k === "webdav") return `
       ${connField("name", "Name", c.name, { ph: "e.g. Nextcloud" })}
-      ${connField("host", "WebDAV address", c.host, { ph: "https://cloud.example.com/remote.php/dav/files/kim/" })}
+      ${connField("host", "WebDAV address", c.host, { ph: "https://cloud.example.com/remote.php/dav/files/alex/" })}
       <div class="grid2">${connField("username", "User name", c.username, { auto: false })}${connField("password", "Password", "", { type: "password", ph: pwPh, auto: false })}</div>
       <div class="hint">Tip: for Nextcloud use an app password (Settings → Security).</div>`;
     if (k === "imap") return `
@@ -1084,10 +1084,11 @@ function editJob(job) {
       <h4>Integrity &amp; efficiency</h4>
       ${toggle("verify", "Verify every copy", "Re-read each transferred file and compare BLAKE3 checksums with the source. Mismatches are retried.", j.verify)}
       ${toggle("delta", "Block-level transfers", "For large files only the changed blocks are written. Interrupted transfers resume.", j.delta)}
+      ${toggle("allow_mass_delete", "Allow the next sync to delete many files", "Normally a sync that would delete more than half of the synced files is stopped, in case a drive or server is missing files. Turn this on once if you really removed them; it switches itself off after that sync.", j.allow_mass_delete)}
     </div>
     <div class="section">
       <h4>Versioning</h4>
-      ${toggle("versioning", "Keep previous versions", "Replaced and deleted files are kept in a hidden .skink-versions folder so you can restore them.", j.versioning.enabled)}
+      ${toggle("versioning", "Keep previous versions", "Replaced and deleted files are kept in Skink Sync's own hidden data folder so you can restore them.", j.versioning.enabled)}
       <div class="grid2" style="margin-top:8px" id="ver-opts">
         <div class="field"><label>Versions per file</label><input class="input" type="number" min="0" name="keep" value="${j.versioning.keep}" /><span class="hint">0 = unlimited</span></div>
         <div class="field"><label>Delete versions after (days)</label><input class="input" type="number" min="0" name="max_age_days" value="${j.versioning.max_age_days}" /><span class="hint">0 = keep forever</span></div>
@@ -1168,6 +1169,7 @@ function editJob(job) {
       enabled: v("enabled").checked,
       verify: v("verify").checked,
       delta: v("delta").checked,
+      allow_mass_delete: v("allow_mass_delete").checked,
       schedule: { interval_minutes: +v("interval").value, daily_at: v("daily_at").value },
       versioning: { enabled: v("versioning").checked, keep: +v("keep").value || 0, max_age_days: +v("max_age_days").value || 0 },
       filters: { exclude: lines("exclude"), include: lines("include"), max_size_mb: +v("max_size_mb").value || 0, modified_within_days: +v("modified_within_days").value || 0 },
@@ -1517,8 +1519,8 @@ function demoBackend() {
     rate: 3_400_000,
     version: "0.5.0",
     connections: [
-      { id: "nas", name: "Home NAS", kind: "sftp", host: "nas.local", port: 22, username: "kim", options: {} },
-      { id: "b2", name: "Backblaze backups", kind: "s3", host: "https://s3.eu-central-003.backblazeb2.com", port: 0, username: "0031a…", options: { bucket: "kim-backups", region: "eu-central-003" } },
+      { id: "nas", name: "Home NAS", kind: "sftp", host: "nas.local", port: 22, username: "alex", options: {} },
+      { id: "b2", name: "Backblaze backups", kind: "s3", host: "https://s3.eu-central-003.backblazeb2.com", port: 0, username: "0031a…", options: { bucket: "alex-backups", region: "eu-central-003" } },
     ],
     activity: [
       { time: now - 60_000, job: "Photography", kind: "ok", message: "Synchronised: 14 copied (212 MB sent), 14 verified" },
@@ -1597,7 +1599,7 @@ function demoBackend() {
     browse_remote: ({ path }) => new Promise((res) => setTimeout(() => res(path ? (path.split("/").length > 2 ? [] : ["2025", "2026", "Archive"]) : ["backup", "media", "public"]), 300)),
     create_remote_dir: () => {},
     connect_cloud: ({ kind, name, id }) => new Promise((res) => setTimeout(() => {
-      const c = { id: id || "c" + Date.now(), name, kind, host: "", port: 0, username: "", options: { account: "kim@example.com" } };
+      const c = { id: id || "c" + Date.now(), name, kind, host: "", port: 0, username: "", options: { account: "alex@example.com" } };
       state.connections.push(c); emit(); res(c);
     }, 1200)),
     cancel_cloud_sign_in: () => {},

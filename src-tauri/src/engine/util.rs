@@ -6,11 +6,58 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::throttle::Throttle;
 
+/// Why a '/'-separated relative path is unsafe to use on this computer, or `None` if it is safe.
+///
+/// File names come from servers and cloud services we do not control. A name must never be able
+/// to leave the job's folder: `..` climbs out, and on Windows a `\\` inside a name is a
+/// separator, `C:x` or `\\?\\` replaces the whole path, `:` opens an NTFS alternate data
+/// stream, and `CON`/`NUL`/… are devices. Such names are skipped (and reported), never synced.
+pub fn unsafe_rel(rel: &str) -> Option<&'static str> {
+    if rel.starts_with('/') {
+        return Some("absolute path");
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return Some("contains . or ..");
+        }
+        if seg.chars().any(|c| c.is_control()) {
+            return Some("contains control characters");
+        }
+        if cfg!(windows) {
+            if seg.chars().any(|c| matches!(c, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')) {
+                return Some("contains characters Windows does not allow in file names");
+            }
+            if seg.ends_with('.') || seg.ends_with(' ') {
+                return Some("ends with a dot or space (not allowed on Windows)");
+            }
+            let stem = seg.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+            let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                || ((stem.starts_with("COM") || stem.starts_with("LPT")) && stem.len() == 4 && stem.as_bytes()[3].is_ascii_digit());
+            if reserved {
+                return Some("is a reserved Windows device name");
+            }
+        }
+    }
+    None
+}
+
 /// Join a '/'-separated relative path onto a root.
+///
+/// Defence in depth: callers only pass names that passed [`unsafe_rel`] at scan time, but this
+/// still guarantees the result stays inside `root` — `.`/`..` segments are dropped and any
+/// segment that would be interpreted specially is replaced by a harmless name.
 pub fn abs(root: &Path, rel: &str) -> PathBuf {
     let mut p = root.to_path_buf();
     for c in rel.split('/') {
-        if !c.is_empty() {
+        if c.is_empty() || c == "." || c == ".." {
+            continue;
+        }
+        if unsafe_rel(c).is_some() {
+            p.push(format!("_unsafe_{}", &blake3::hash(c.as_bytes()).to_hex()[..12]));
+        } else {
             p.push(c);
         }
     }
@@ -147,4 +194,34 @@ pub fn fmt_bytes(b: u64) -> String {
         i += 1;
     }
     if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", U[i]) }
+}
+
+#[cfg(test)]
+mod unsafe_rel_tests {
+    use super::*;
+
+    #[test]
+    fn hostile_names_are_refused() {
+        for bad in ["../x", "a/../../x", "./a", "/etc/passwd", "a/\u{0}b", "a/b\nc"] {
+            assert!(unsafe_rel(bad).is_some(), "{bad:?} should be refused");
+        }
+        for ok in ["a.txt", "Docs/Report 2024.pdf", "Ünïcødé/日本.txt", "a/.hidden", "INBOX/x@y.eml"] {
+            assert!(unsafe_rel(ok).is_none(), "{ok:?} should be fine");
+        }
+        if cfg!(windows) {
+            for bad in ["..\\..\\x", "C:x", "a/b:stream", "CON", "nul.txt", "a/com1.log", "trailing.", "x/space "] {
+                assert!(unsafe_rel(bad).is_some(), "{bad:?} should be refused on Windows");
+            }
+        }
+    }
+
+    #[test]
+    fn abs_never_leaves_the_root() {
+        let root = Path::new("/r");
+        for rel in ["../x", "a/../../x", "..\\..\\x", "C:x", "a/b"] {
+            let p = abs(root, rel);
+            assert!(p.starts_with(root), "{rel:?} escaped to {p:?}");
+            assert!(!p.components().any(|c| matches!(c, std::path::Component::ParentDir)));
+        }
+    }
 }

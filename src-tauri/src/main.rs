@@ -246,8 +246,13 @@ async fn pick_folder(app: AppHandle) -> R<Option<String>> {
     .await
 }
 
+/// Shows one of the jobs' own folders in the file manager. Nothing else: a file path given to
+/// explorer/open/xdg-open would be run, so only existing job folders are accepted.
 #[tauri::command]
-fn open_folder(path: String) -> R<()> {
+fn open_folder(s: State<AppState>, path: String) -> R<()> {
+    if !s.0.is_job_folder(std::path::Path::new(&path)) {
+        return Err("Only a job's own folder can be opened".into());
+    }
     #[cfg(target_os = "windows")]
     let cmd = "explorer";
     #[cfg(target_os = "macos")]
@@ -257,11 +262,18 @@ fn open_folder(path: String) -> R<()> {
     std::process::Command::new(cmd).arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-/// Opens a web page or a new email. Only https and mailto links are allowed.
+/// The sites the app links to. Anything else is refused, so even a compromised page could not
+/// make the app open an arbitrary address or protocol.
+const LINK_HOSTS: &[&str] = &["github.com", "ko-fi.com", "skinksync.app"];
+
+/// Opens a web page in the browser: https only, on an allow-listed host, plain characters only.
 #[tauri::command]
 fn open_link(url: String) -> R<()> {
-    if !(url.starts_with("https://") || url.starts_with("mailto:")) {
-        return Err("Only web and email links can be opened".into());
+    let rest = url.strip_prefix("https://").ok_or("Only https links can be opened")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let plain = url.len() < 2048 && url.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '^' | '`' | '<' | '>' | '|'));
+    if !plain || !LINK_HOSTS.contains(&host) {
+        return Err("That link is not allowed".into());
     }
     #[cfg(target_os = "windows")]
     // Explorer goes through ShellExecute, which also reaches Store-app handlers such as the new

@@ -75,6 +75,12 @@ pub trait Store: Send + Sync {
     /// Metadata of a file, `Ok(None)` if it does not exist (or is a folder).
     fn stat(&self, rel: &str) -> Result<Option<Meta>, String>;
 
+    /// Whether sizes from `walk` are exact byte counts. IMAP servers only estimate them (an
+    /// e-mail store reports the exact size from `stat`), so comparisons must not trust them.
+    fn sizes_exact(&self) -> bool {
+        true
+    }
+
     /// Stream a file's contents.
     fn open_read(&self, rel: &str) -> Result<Box<dyn Read + Send + '_>, String>;
 

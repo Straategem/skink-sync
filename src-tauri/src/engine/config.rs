@@ -110,6 +110,10 @@ pub struct Job {
     /// Held by the user: no automatic or manual runs until resumed. Survives restarts.
     #[serde(default)]
     pub paused: bool,
+    /// One-off permission for the next sync to delete more than the safety limit (see
+    /// `sync::MASS_DELETE_*`). Cleared automatically after that sync completes.
+    #[serde(default)]
+    pub allow_mass_delete: bool,
 }
 
 impl Default for Job {
@@ -125,6 +129,7 @@ impl Default for Job {
             schedule: Schedule::default(),
             filters: Filters::default(),
             verify: true,
+            allow_mass_delete: false,
             delta: true,
             versioning: Versioning::default(),
             conflict: ConflictPolicy::KeepBoth,
