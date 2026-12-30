@@ -198,13 +198,18 @@ lightness and control over bandwidth.
   `npx wrangler deploy`), live at **https://skinksync.app** (www redirects to it, http → https,
   HSTS + strict CSP in `public/_headers`). The workers.dev address is turned off.
   Pages: `/` (home) and `/download` (download.html + download.js: pick an OS file from the
-  GitHub release, with an optional monthly/one-off Ko-fi support form shown first; a "No thanks,
-  just download" link is always there, because donating must never gate the download). The only
-  script is `download.js` (CSP `script-src 'self'`); no tracking. Bump the release tag/file
+  GitHub release, with an optional monthly/one-off support form shown first; a "No thanks,
+  just download" link is always there, because donating must never gate the download). Support
+  is paid in the page via **Stripe embedded checkout**: `src/worker.js` (runs only for `/api/*`)
+  creates the Checkout Session; Stripe.js loads only when someone chooses to pay; card data never
+  reaches the Worker. Until the Stripe secrets are set the API returns 503 and the page falls back
+  to Ko-fi. Only `/download` has a CSP that allows Stripe. Setup steps: the site repo README.
+  No tracking. Bump the release tag/file
   names in download.js and download.html on each release. Feature and "works with" icons are inline
   SVG (the service icons are copied from `ui/app.js`).
 - **Donations:** a red ♥ **Donate** pill in the top bar, the README badge/section and
   `.github/FUNDING.yml` (GitHub Sponsor button) all point to Ko-fi: https://ko-fi.com/straategem.
+  The website download page takes support in-page through Stripe (see Website above).
   Donations are optional and unlock nothing in the app.
 - **Privacy:** no telemetry or analytics of any kind; the app only contacts the servers/cloud the
   user configures. File names and contents never leave the computer. Secrets live
