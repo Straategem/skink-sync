@@ -203,3 +203,7 @@ your own files.
 ## Licence
 
 [MIT](LICENSE). Free to use, change and share.
+
+---
+
+<p align="center">Made with <span>♥</span> by <a href="https://github.com/Straategem">Straategem</a> · <a href="https://skinksync.app">skinksync.app</a></p>

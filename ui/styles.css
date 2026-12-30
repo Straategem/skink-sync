@@ -611,3 +611,10 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .upill.donate { background: var(--red); border-color: #ff6a3d; }
 .upill.donate:hover { background: #d93408; }
 .upill.donate svg { fill: #fff; stroke: none; }
+
+/* Footer: Made with love by Straategem */
+.made-by { text-align: center; color: var(--muted); font-size: 12.5px; padding: 36px 0 26px; }
+.made-by a { color: var(--ink); font-weight: 700; text-decoration: none; border-bottom: 1.5px solid var(--line); }
+.made-by a:hover { border-color: var(--purple); color: var(--purple); }
+.made-by .heart { color: var(--red); font-size: 14px; }
+.made-by .dot { margin: 0 6px; opacity: .6; }

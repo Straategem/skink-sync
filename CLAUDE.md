@@ -190,6 +190,10 @@ lightness and control over bandwidth.
   reintroduce accounts or keys.
 - **Report Bug / Beta feedback** open the matching GitHub issue form with version and OS pre-filled;
   **Support** opens GitHub Discussions. Cloud-provider requests open the feature form.
+- **Credit:** "Made with ♥ by Straategem" appears in the app (footer under the main view, linking to
+  github.com/Straategem, skinksync.app and the repo), on the website and at the end of the README.
+- **Website:** https://skinksync.app, a static site on Cloudflare, in its own **private** repo
+  `Straategem/skinksync-site`.
 - **Donations:** a red ♥ **Donate** pill in the top bar, the README badge/section and
   `.github/FUNDING.yml` (GitHub Sponsor button) all point to Ko-fi: https://ko-fi.com/straategem.
   Donations are optional and unlock nothing in the app.

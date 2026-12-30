@@ -1478,6 +1478,13 @@ $("#btn-bug").addEventListener("click", () => openLink(issueUrl("bug_report.yml"
 $("#btn-support").addEventListener("click", () => openLink(`${REPO}/discussions`));
 $("#btn-feedback").addEventListener("click", () => openLink(issueUrl("beta_feedback.yml", "[Beta feedback] ")));
 $("#btn-donate").addEventListener("click", () => openLink(DONATE));
+// Footer links (Made with love by Straategem): open in the browser, never inside the app window.
+document.querySelector(".made-by").addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-link]");
+  if (!a) return;
+  e.preventDefault();
+  openLink(a.href);
+});
 
 // ---------------------------------------------------------------------------
 // Boot
