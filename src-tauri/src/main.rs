@@ -122,6 +122,17 @@ async fn verify_job(s: State<'_, AppState>, id: String) -> R<VerifyReport> {
 }
 
 #[tauri::command]
+async fn preview_job(s: State<'_, AppState>, job: Job) -> R<engine::sync::Preview> {
+    let svc = s.0.clone();
+    blocking(move || svc.preview(job)).await
+}
+
+#[tauri::command]
+fn cancel_preview(s: State<'_, AppState>) {
+    s.0.cancel_preview();
+}
+
+#[tauri::command]
 async fn list_versions(s: State<'_, AppState>, id: String) -> R<Vec<VersionItem>> {
     let svc = s.0.clone();
     blocking(move || svc.versions(&id)).await
@@ -349,6 +360,8 @@ fn main() {
             pause_job,
             save_settings,
             verify_job,
+            preview_job,
+            cancel_preview,
             list_versions,
             restore_version,
             list_conflicts,

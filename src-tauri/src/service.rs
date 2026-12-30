@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{Local, NaiveTime, TimeZone};
 use notify::{EventKind, RecursiveMode, Watcher};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::engine::config::{Config, Job, Settings};
 use crate::engine::state::{BaseState, ConflictInfo};
@@ -41,9 +41,25 @@ pub struct JobStatus {
     pub error: Option<String>,
     pub conflicts: u32,
     pub watching: bool,
+    /// When files failed (e.g. locked by another program), the time of the automatic retry.
+    pub retry_at: Option<i64>,
+    /// Automatic retries in a row so far; resets after a clean run.
+    pub retries: u32,
 }
 
-#[derive(Clone, Serialize, Debug)]
+/// Wait before automatic retry number `n` (1-based): 1, 5, 15 minutes, then hourly.
+fn retry_delay_ms(n: u32) -> i64 {
+    const STEPS: [i64; 4] = [1, 5, 15, 60];
+    STEPS[(n.max(1) as usize - 1).min(STEPS.len() - 1)] * 60_000
+}
+
+/// Whether a failed run is worth retrying by itself later. Files that are only in the cloud
+/// (online-only) won't fix themselves, so they never trigger a retry.
+fn worth_retrying(errors: &[String]) -> bool {
+    errors.iter().any(|e| !e.contains(util::ONLINE_ONLY))
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Activity {
     pub time: i64,
     pub job: String,
@@ -71,6 +87,8 @@ pub struct Snapshot {
     pub licence: crate::licence::LicenceView,
     /// Saved remote services (no secrets).
     pub connections: Vec<Connection>,
+    /// Progress of a Preview (dry run) being worked out, if one is.
+    pub preview: Option<Progress>,
 }
 
 type Emitter = Box<dyn Fn(Snapshot) + Send + Sync>;
@@ -90,6 +108,8 @@ pub struct Service {
     running: Mutex<Option<String>>,
     run_lock: Mutex<()>,
     activity: Mutex<VecDeque<Activity>>,
+    /// `activity.json`: the Activity list, kept across restarts.
+    activity_path: PathBuf,
     watchers: Mutex<HashMap<String, notify::RecommendedWatcher>>,
     /// Jobs with unsynced changes: (first change, latest change).
     dirty: Mutex<HashMap<String, (Instant, Instant)>>,
@@ -103,7 +123,13 @@ pub struct Service {
     /// The scheduler thread, woken from its idle sleep when a watched folder changes so a change
     /// is never left waiting. Lets the ticker sleep for seconds while idle instead of spinning.
     ticker: Mutex<Option<std::thread::Thread>>,
+    /// Preview (dry run) in progress: its progress for the UI, and a flag to stop it.
+    preview_progress: Mutex<Option<Progress>>,
+    preview_cancel: AtomicBool,
 }
+
+/// Activity entries kept (in memory and in activity.json).
+const ACTIVITY_KEEP: usize = 300;
 
 fn new_id() -> String {
     format!("{:x}", crate::engine::util::to_nanos(std::time::SystemTime::now()))
@@ -118,6 +144,11 @@ impl Service {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let state_dir = config_dir.join("state");
+        let activity_path = config_dir.join("activity.json");
+        let activity: VecDeque<Activity> = fs::read(&activity_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         let versions_dir = config_dir.join("versions");
         let svc = Arc::new(Self {
             throttle: Throttle::new(config.settings.bandwidth_kbps * 1024),
@@ -131,7 +162,8 @@ impl Service {
             cancel: AtomicBool::new(false),
             running: Mutex::default(),
             run_lock: Mutex::default(),
-            activity: Mutex::default(),
+            activity: Mutex::new(activity),
+            activity_path,
             watchers: Mutex::default(),
             dirty: Mutex::default(),
             own_writes: Mutex::default(),
@@ -141,6 +173,8 @@ impl Service {
             licensed: AtomicBool::new(false),
             licence: Mutex::default(),
             ticker: Mutex::default(),
+            preview_progress: Mutex::default(),
+            preview_cancel: AtomicBool::new(false),
         });
         let jobs = svc.config.lock().unwrap().jobs.clone();
         for j in &jobs {
@@ -174,10 +208,18 @@ impl Service {
     }
 
     fn log(&self, job: &str, kind: &str, message: impl Into<String>) {
-        let mut a = self.activity.lock().unwrap();
-        a.push_front(Activity { time: now_ms(), job: job.into(), kind: kind.into(), message: message.into() });
-        a.truncate(300);
+        let data = {
+            let mut a = self.activity.lock().unwrap();
+            a.push_front(Activity { time: now_ms(), job: job.into(), kind: kind.into(), message: message.into() });
+            a.truncate(ACTIVITY_KEEP);
+            serde_json::to_vec(&*a).unwrap_or_default()
+        };
         self.touch();
+        // Keep the history across restarts (small: a few hundred short lines, written per run).
+        let tmp = self.activity_path.with_extension("tmp");
+        if fs::write(&tmp, data).is_ok() {
+            let _ = fs::rename(&tmp, &self.activity_path);
+        }
     }
 
     fn save_config(&self, c: &Config) -> Result<(), String> {
@@ -437,6 +479,33 @@ impl Service {
         res
     }
 
+    /// Dry run: what syncing `job` would do right now. Takes the job as edited (it may not be
+    /// saved yet) and reads both sides only — nothing is copied, deleted or remembered.
+    pub fn preview(&self, job: Job) -> Result<sync::Preview, String> {
+        let known = !job.id.is_empty() && self.job(&job.id).map(|j| j.left == job.left && j.right == job.right).unwrap_or(false);
+        // A new job, or one pointed at different folders, has no history yet: plan it as a first run.
+        let state = if known { self.state_path(&job.id) } else { self.state_dir.join(".skink-preview-none.json") };
+        self.preview_cancel.store(false, Ordering::Relaxed);
+        *self.preview_progress.lock().unwrap() = Some(Progress { phase: "Analysing".into(), ..Default::default() });
+        self.touch();
+        let progress = |p: &Progress| {
+            *self.preview_progress.lock().unwrap() = Some(p.clone());
+            self.touch();
+        };
+        let wrote = |_: &Path| {};
+        let parallel = self.settings().parallel.max(1) as usize;
+        let ctx = Ctx { throttle: &self.throttle, cancel: &self.preview_cancel, parallel, progress: &progress, wrote: &wrote };
+        let res = self.stores(&job).and_then(|(l, r)| sync::preview(&job, &*l, &*r, &state, &ctx, 300));
+        *self.preview_progress.lock().unwrap() = None;
+        self.touch();
+        res
+    }
+
+    /// Stop a Preview that is still looking at both sides (its dialog was closed).
+    pub fn cancel_preview(&self) {
+        self.preview_cancel.store(true, Ordering::Relaxed);
+    }
+
     pub fn versions(&self, id: &str) -> Result<Vec<VersionItem>, String> {
         let (vl, vr) = self.version_stores(id);
         let mut v = versions::list(&*vl, "left");
@@ -679,6 +748,8 @@ impl Service {
         }
         self.watchers.lock().unwrap().clear();
         let _ = fs::remove_file(&self.config_path);
+        let _ = fs::remove_file(&self.activity_path);
+        self.activity.lock().unwrap().clear();
         if let Some(dir) = self.config_path.parent() {
             let _ = fs::remove_file(dir.join("licence.json"));
         }
@@ -807,7 +878,10 @@ impl Service {
             .iter()
             .map(|j| {
                 let mut s = st.get(&j.id).cloned().unwrap_or_default();
-                s.next_run = next_run(j, s.last_run);
+                s.next_run = match (next_run(j, s.last_run), s.retry_at.filter(|_| j.enabled && !j.paused)) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
                 JobView { job: j.clone(), status: s }
             })
             .collect();
@@ -820,6 +894,7 @@ impl Service {
             version: env!("CARGO_PKG_VERSION").into(),
             licence: self.licence.lock().unwrap().clone(),
             connections: c.connections,
+            preview: self.preview_progress.lock().unwrap().clone(),
         }
     }
 
@@ -871,11 +946,23 @@ impl Service {
                         s.conflicts = r.pending_conflicts;
                         s.error = r.errors.first().cloned();
                         s.last_report = Some(r.clone());
+                        if r.cancelled {
+                            // Stopped by the user: leave any pending retry as it was.
+                        } else if worth_retrying(&r.errors) {
+                            s.retries += 1;
+                            s.retry_at = Some(now_ms() + retry_delay_ms(s.retries));
+                        } else {
+                            s.retries = 0;
+                            s.retry_at = None;
+                        }
                     }
                     Err(e) if e == CANCELLED => s.state = "idle".into(),
                     Err(e) => {
                         s.state = "error".into();
                         s.error = Some(e.clone());
+                        // A server that was down or a share that wasn't mounted often comes back.
+                        s.retries += 1;
+                        s.retry_at = Some(now_ms() + retry_delay_ms(s.retries));
                     }
                 }
             }
@@ -1011,7 +1098,8 @@ fn ticker(me: Weak<Service>) {
             let jobs = svc.config.lock().unwrap().jobs.clone();
             let now = now_ms();
             for j in jobs.iter().filter(|j| j.enabled) {
-                let last = svc.status.lock().unwrap().get(&j.id).and_then(|s| s.last_run);
+                let (last, retry_at) = svc.status.lock().unwrap().get(&j.id).map_or((None, None), |s| (s.last_run, s.retry_at));
+                let due_retry = retry_at.is_some_and(|t| now >= t);
                 let due_interval = j.schedule.interval_minutes > 0
                     && last.is_some_and(|l| now - l >= j.schedule.interval_minutes as i64 * 60_000);
                 let due_daily = NaiveTime::parse_from_str(&j.schedule.daily_at, "%H:%M")
@@ -1019,7 +1107,13 @@ fn ticker(me: Weak<Service>) {
                     .and_then(|t| Local.from_local_datetime(&Local::now().date_naive().and_time(t)).earliest())
                     .map(|dt| dt.timestamp_millis())
                     .is_some_and(|target| now >= target && last.is_none_or(|l| l < target));
-                if due_interval || due_daily || svc.unreachable_is_back(j, last, now) {
+                if due_retry {
+                    // Clear it so it fires once; the run sets the next one if files still fail.
+                    if let Some(s) = svc.status.lock().unwrap().get_mut(&j.id) {
+                        s.retry_at = None;
+                    }
+                }
+                if due_interval || due_daily || due_retry || svc.unreachable_is_back(j, last, now) {
                     svc.enqueue(&j.id);
                 }
             }
@@ -1102,5 +1196,54 @@ fn keep_offline(path: &Path) -> Result<(), String> {
     {
         let _ = path;
         Err("Download the file with your cloud app, then sync again.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_survives_a_restart_and_erase_clears_it() {
+        let d = tempfile::tempdir().unwrap();
+        let svc = Service::new(d.path().to_path_buf()).unwrap();
+        svc.log("Docs", "ok", "Synced 3 files");
+        svc.log("Docs", "warn", "1 file couldn't sync");
+        drop(svc);
+
+        let svc = Service::new(d.path().to_path_buf()).unwrap();
+        let a: Vec<_> = svc.activity.lock().unwrap().iter().map(|x| x.message.clone()).collect();
+        assert_eq!(a, vec!["1 file couldn't sync", "Synced 3 files"], "newest first, both kept");
+
+        svc.erase_all_data().unwrap();
+        assert!(!d.path().join("activity.json").exists());
+        assert!(svc.activity.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn retries_back_off_and_skip_online_only_files() {
+        assert_eq!(retry_delay_ms(1), 60_000);
+        assert_eq!(retry_delay_ms(2), 5 * 60_000);
+        assert_eq!(retry_delay_ms(3), 15 * 60_000);
+        assert_eq!(retry_delay_ms(4), 60 * 60_000);
+        assert_eq!(retry_delay_ms(40), 60 * 60_000, "never longer than hourly");
+        let locked = "Accounts/ledger.xlsx: The process cannot access the file (os error 32)".to_string();
+        let cloud = format!("Big/scan.e57: {}", util::ONLINE_ONLY);
+        assert!(worth_retrying(&[locked.clone()]));
+        assert!(worth_retrying(&[cloud.clone(), locked]));
+        assert!(!worth_retrying(&[cloud]), "online-only files can't fix themselves");
+        assert!(!worth_retrying(&[]));
+    }
+
+    #[test]
+    fn activity_is_capped() {
+        let d = tempfile::tempdir().unwrap();
+        let svc = Service::new(d.path().to_path_buf()).unwrap();
+        for i in 0..ACTIVITY_KEEP + 25 {
+            svc.log("J", "info", format!("line {i}"));
+        }
+        drop(svc);
+        let svc = Service::new(d.path().to_path_buf()).unwrap();
+        assert_eq!(svc.activity.lock().unwrap().len(), ACTIVITY_KEEP);
     }
 }

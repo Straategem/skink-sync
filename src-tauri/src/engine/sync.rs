@@ -621,9 +621,16 @@ fn detect_renames(ops: Vec<Op>, base: &BaseState, left: &dyn Store, right: &dyn 
     out
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx, vleft: &dyn Store, vright: &dyn Store) -> Result<RunReport, String> {
-    let started = now_ms();
+/// What analysing a job found: the scans of both sides, the remembered base and the plan.
+struct Analysis {
+    base: BaseState,
+    ls: Scan,
+    rs: Scan,
+    ops: Vec<Op>,
+}
+
+/// Stages 1 and 2 of a run (scan both sides, compare, plan). Reads only; changes nothing.
+fn analyse(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx) -> Result<Analysis, String> {
     validate_roots(job)?;
     let filters = Compiled::new(&job.filters)?;
 
@@ -660,6 +667,102 @@ pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ct
     let ops = planner.plan()?;
     // Turn whole-file copy+delete pairs that are really renames into cheap moves.
     let ops = detect_renames(ops, &base, left, right, ctx);
+    Ok(Analysis { base, ls, rs, ops })
+}
+
+/// One line of a preview: what would happen to which file.
+#[derive(Serialize, Clone, Debug)]
+pub struct PreviewItem {
+    /// copy_to_right, copy_to_left, delete_left, delete_right, rename_left, rename_right,
+    /// keep_both or conflict.
+    pub action: String,
+    pub path: String,
+    /// For renames: the new name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    pub size: u64,
+}
+
+/// A dry run: what the next sync of a job would do, without doing any of it.
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Preview {
+    pub files: u64,
+    pub to_right: u32,
+    pub to_left: u32,
+    pub bytes: u64,
+    pub delete_left: u32,
+    pub delete_right: u32,
+    pub renames: u32,
+    pub conflicts: u32,
+    /// The first changes, deletions first (the ones worth checking), then the rest.
+    pub items: Vec<PreviewItem>,
+    /// More changes exist than are listed in `items`.
+    pub more: u32,
+}
+
+impl Preview {
+    pub fn is_empty(&self) -> bool {
+        self.to_right + self.to_left + self.delete_left + self.delete_right + self.renames + self.conflicts == 0
+    }
+}
+
+/// Analyse a job and report what its next run would do. Nothing is written anywhere.
+pub fn preview(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx, limit: usize) -> Result<Preview, String> {
+    let a = analyse(job, left, right, state_path, ctx)?;
+    let size = |s: &Scan, p: &str| s.files.get(p).map_or(0, |e| e.size);
+    let mut p = Preview { files: a.ls.files.len().max(a.rs.files.len()) as u64, ..Default::default() };
+    let mut items = vec![];
+    for op in &a.ops {
+        let item = |action: &str, path: &str, to: Option<&str>, size: u64| PreviewItem { action: action.into(), path: path.into(), to: to.map(Into::into), size };
+        match op {
+            Op::Copy { from: Side::Left, path } => {
+                let s = size(&a.ls, path);
+                p.to_right += 1;
+                p.bytes += s;
+                items.push(item("copy_to_right", path, None, s));
+            }
+            Op::Copy { from: Side::Right, path } => {
+                let s = size(&a.rs, path);
+                p.to_left += 1;
+                p.bytes += s;
+                items.push(item("copy_to_left", path, None, s));
+            }
+            Op::Delete { side: Side::Left, path } => {
+                p.delete_left += 1;
+                items.push(item("delete_left", path, None, size(&a.ls, path)));
+            }
+            Op::Delete { side: Side::Right, path } => {
+                p.delete_right += 1;
+                items.push(item("delete_right", path, None, size(&a.rs, path)));
+            }
+            Op::Rename { side, from, to } => {
+                p.renames += 1;
+                let (action, s) = if *side == Side::Left { ("rename_left", size(&a.rs, to)) } else { ("rename_right", size(&a.ls, to)) };
+                items.push(item(action, from, Some(to), s));
+            }
+            Op::KeepBoth { path } => {
+                p.conflicts += 1;
+                items.push(item("keep_both", path, None, size(&a.ls, path) + size(&a.rs, path)));
+            }
+            Op::Conflict { info } => {
+                p.conflicts += 1;
+                items.push(item("conflict", &info.path, None, info.left_size.max(info.right_size)));
+            }
+            Op::Record { .. } | Op::Forget { .. } => {}
+        }
+    }
+    // Deletions first: they are what someone checking a preview most needs to see.
+    items.sort_by_key(|i| (!i.action.starts_with("delete"), i.path.clone()));
+    p.more = items.len().saturating_sub(limit) as u32;
+    items.truncate(limit);
+    p.items = items;
+    Ok(p)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run(job: &Job, left: &dyn Store, right: &dyn Store, state_path: &Path, ctx: &Ctx, vleft: &dyn Store, vright: &dyn Store) -> Result<RunReport, String> {
+    let started = now_ms();
+    let Analysis { base, ls, rs, ops } = analyse(job, left, right, state_path, ctx)?;
     let files = ls.files.len().max(rs.files.len()) as u64;
 
     // Stage 3: synchronise. Deletions first, so folder clean-up cannot race new copies.
@@ -795,6 +898,74 @@ mod tests {
 
     fn read(root: &Path, rel: &str) -> Option<String> {
         fs::read_to_string(abs(root, rel)).ok()
+    }
+
+    fn peek(t: &T) -> Preview {
+        let th = Throttle::new(0);
+        let c = AtomicBool::new(false);
+        let ctx = Ctx { throttle: &th, cancel: &c, parallel: 2, progress: &|_| {}, wrote: &|_| {} };
+        preview(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx, 100).unwrap()
+    }
+
+    #[test]
+    fn preview_reports_the_plan_and_changes_nothing() {
+        let t = setup(SyncMode::Mirror);
+        put(&t.l, "keep.txt", "same");
+        put(&t.l, "gone.txt", "bye");
+        go(&t);
+        // Change things: a new file, an edit, a deletion at the source.
+        put(&t.l, "new.txt", "hello");
+        put(&t.l, "keep.txt", "edited");
+        fs::remove_file(abs(&t.l, "gone.txt")).unwrap();
+        let before_state = fs::read(&t.st).unwrap();
+
+        let p = peek(&t);
+        assert_eq!(p.to_right, 2, "new + edited go to the right");
+        assert_eq!(p.delete_right, 1, "the mirror would remove gone.txt");
+        assert_eq!((p.to_left, p.delete_left, p.conflicts), (0, 0, 0));
+        assert_eq!(p.bytes, ("hello".len() + "edited".len()) as u64);
+        assert_eq!(p.items[0].action, "delete_right", "deletions are listed first");
+        assert_eq!(p.items[0].path, "gone.txt");
+
+        // Nothing happened: the right side and the remembered state are untouched.
+        assert_eq!(read(&t.r, "gone.txt").as_deref(), Some("bye"));
+        assert_eq!(read(&t.r, "keep.txt").as_deref(), Some("same"));
+        assert!(read(&t.r, "new.txt").is_none());
+        assert_eq!(fs::read(&t.st).unwrap(), before_state);
+
+        // And the real run does what the preview said.
+        let r = go(&t);
+        assert_eq!((r.copied, r.deleted), (2, 1));
+        assert!(peek(&t).is_empty());
+    }
+
+    #[test]
+    fn cancelled_preview_stops_instead_of_reporting_a_partial_plan() {
+        let t = setup(SyncMode::Mirror);
+        put_fast(&t.l, "a.txt", "x");
+        let th = Throttle::new(0);
+        let c = AtomicBool::new(true);
+        let ctx = Ctx { throttle: &th, cancel: &c, parallel: 2, progress: &|_| {}, wrote: &|_| {} };
+        let r = preview(&t.job, &Local::new(&t.l), &Local::new(&t.r), &t.st, &ctx, 100);
+        assert!(r.is_err(), "a cancelled preview must not look like 'nothing to do'");
+    }
+
+    #[test]
+    fn preview_truncates_long_lists() {
+        let t = setup(SyncMode::Backup);
+        for i in 0..150 {
+            put_fast(&t.l, &format!("f{i:03}.txt"), "x");
+        }
+        let p = peek(&t);
+        assert_eq!(p.to_right, 150);
+        assert_eq!(p.items.len(), 100);
+        assert_eq!(p.more, 50);
+    }
+
+    fn put_fast(root: &Path, rel: &str, s: &str) {
+        let p = abs(root, rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, s).unwrap();
     }
 
     #[test]

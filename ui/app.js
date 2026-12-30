@@ -252,12 +252,13 @@ function statusLine(j) {
   if (st.progress && st.progress.phase === "Verifying")
     return { cls: "", dot: "run", html: `<b>Verifying integrity</b> · ${st.progress.done} of ${st.progress.total}` };
   if (st.state === "queued") return { cls: "", dot: "run", html: snap.settings.paused ? "Waiting — syncing is paused" : "<b>Queued</b>" };
-  if (st.state === "error") return { cls: "err", dot: "err", html: esc(st.error) };
+  const retry = st.retry_at ? ` · <span class="muted">retrying automatically ${until(st.retry_at)}</span>` : "";
+  if (st.state === "error") return { cls: "err", dot: "err", html: esc(st.error) + retry };
   if (!r) return { cls: "", dot: "off", html: "Not synchronised yet" };
   if (r.errors && r.errors.length) {
     const n = r.errors.length, first = splitProblem(r.errors[0]);
     const name = (first.path.split("/").pop() || first.reason);
-    return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} · <b>${n} file${n > 1 ? "s" : ""} couldn't sync</b>${n === 1 ? ` (${esc(name)})` : ""} · <button class="link-inline" data-act="problems" data-id="${j.id}">See why &amp; fix</button>` };
+    return { cls: "", dot: "warn", html: `Synced ${ago(st.last_run)} · <b>${n} file${n > 1 ? "s" : ""} couldn't sync</b>${n === 1 ? ` (${esc(name)})` : ""} · <button class="link-inline" data-act="problems" data-id="${j.id}">See why &amp; fix</button>${retry}` };
   }
   return { cls: "", dot: st.conflicts ? "warn" : "ok", html: `<b>Up to date</b> · synced ${ago(st.last_run)} · ${r.files.toLocaleString()} files` };
 }
@@ -510,6 +511,7 @@ function openMenu(anchor, job) {
   menuFor = job.id;
   m.innerHTML = `
     <button data-m="edit">${ICON.edit} Edit job</button>
+    <button data-m="preview">${ICON.eye} Preview next sync</button>
     <button data-m="verify">${ICON.shield} Check sync quality</button>
     <button data-m="versions">${ICON.history} Versions &amp; recovery</button>
     <button data-m="problems">${ICON.alert} Problems${jobProblems(job).length ? ` (${jobProblems(job).length})` : ""}</button>
@@ -532,6 +534,7 @@ $("#menu").addEventListener("click", async (e) => {
   if (!job) return;
   switch (b.dataset.m) {
     case "edit": return editJob(job);
+    case "preview": return showPreview((({ status, ...cfg }) => cfg)(job), false);
     case "verify": return verifyJob(job);
     case "versions": return showVersions(job);
     case "problems": return showProblems(job);
@@ -566,6 +569,7 @@ function pushModal() {
     body: take(b), foot: take(f), bclick: b.onclick, fclick: f.onclick, scroll: b.scrollTop });
 }
 function closeModal() {
+  if (previewStop) { previewStop(); previewStop = null; }
   const b = $("#modal-body"), f = $("#modal-foot");
   const prev = modalStack.pop();
   if (!prev) { $("#modal").hidden = true; b.innerHTML = ""; return; }
@@ -1104,7 +1108,7 @@ function editJob(job) {
       </div>
     </div>
     <div class="section">${toggle("enabled", "Job enabled", "Disabled jobs keep their settings but never run.", j.enabled)}</div>`;
-  modal(job ? "Edit job" : "New job", body, `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="save">${job ? "Save changes" : "Create job"}</button>`);
+  modal(job ? "Edit job" : "New job", body, `<button class="btn" data-x="cancel">Cancel</button><button class="btn" data-x="preview" title="See what the next sync would copy, delete and rename — nothing is changed">${ICON.eye} Preview</button><button class="btn btn-primary" data-x="save">${job ? "Save changes" : "Create job"}</button>`);
   const B = $("#modal-body");
   const locClick = wireLocations(B, (side, value) => {
     const name = $('[name="name"]', B);
@@ -1136,7 +1140,23 @@ function editJob(job) {
   $("#modal-foot").onclick = async (e) => {
     const x = e.target.closest("[data-x]")?.dataset.x;
     if (x === "cancel") return closeModal();
+    if (x === "preview") return showPreview(collect(), true);
     if (x !== "save") return;
+    const out = collect();
+    const btn = e.target.closest("button");
+    btn.disabled = true;
+    try {
+      await api.invoke("save_job", { job: out });
+      closeModal();
+      toast(job ? "Job saved" : "Job created — first sync starting");
+    } catch (err) {
+      $("#job-err").innerHTML = `<div class="form-error">${esc(err)}</div>`;
+      B.scrollTop = 0;
+      btn.disabled = false;
+    }
+  };
+  /** The job exactly as the form currently describes it. */
+  function collect() {
     const v = (n) => $(`[name="${n}"]`, B);
     const lines = (n) => v(n).value.split("\n").map((s) => s.trim()).filter(Boolean);
     const out = {
@@ -1153,18 +1173,86 @@ function editJob(job) {
       versioning: { enabled: v("versioning").checked, keep: +v("keep").value || 0, max_age_days: +v("max_age_days").value || 0 },
       filters: { exclude: lines("exclude"), include: lines("include"), max_size_mb: +v("max_size_mb").value || 0, modified_within_days: +v("modified_within_days").value || 0 },
     };
-    const btn = e.target.closest("button");
-    btn.disabled = true;
-    try {
-      await api.invoke("save_job", { job: out });
-      closeModal();
-      toast(job ? "Job saved" : "Job created — first sync starting");
-    } catch (err) {
-      $("#job-err").innerHTML = `<div class="form-error">${esc(err)}</div>`;
-      B.scrollTop = 0;
-      btn.disabled = false;
-    }
-  };
+    return out;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Preview (dry run): what the next sync would do, without doing it
+// ---------------------------------------------------------------------------
+/** Cancels the Preview being worked out, if any (closing its dialog any way calls it). */
+let previewStop = null;
+/** Show a running Preview's progress in its dialog. Called on every snapshot. */
+function renderPreviewProgress() {
+  const el = $("#prev-prog");
+  if (!el || !snap.preview) return;
+  const p = snap.preview;
+  el.textContent = `${p.phase} \u00b7 ${p.done.toLocaleString()} files checked`;
+}
+const PREVIEW_ACTIONS = {
+  copy_to_right: ["\u2192", "Copy to destination", "ok"],
+  copy_to_left: ["\u2190", "Copy to source", "ok"],
+  delete_right: ["\u2715", "Remove from destination", "del"],
+  delete_left: ["\u2715", "Remove from source", "del"],
+  rename_right: ["\u21bb", "Rename at destination", "ren"],
+  rename_left: ["\u21bb", "Rename at source", "ren"],
+  keep_both: ["\u21c4", "Changed on both sides \u2014 keep both", "warn"],
+  conflict: ["?", "Changed on both sides \u2014 you decide", "warn"],
+};
+/** Open a dry run of `job` (a job config, saved or not). `stacked`: open over the editor and return to it. */
+async function showPreview(job, stacked) {
+  const two = job.mode === "two_way";
+  const L = two ? "left" : "source", R = two ? "right" : "destination";
+  const title = `Preview \u2014 ${job.name || "new job"}`;
+  if (stacked) pushModal();
+  const back = `<button class="btn" data-x="close">${stacked ? "Back to job" : "Close"}</button>`;
+  modal(title, `<div class="center"><div class="spinner"></div><div class="muted">Looking at both sides\u2026 nothing will be changed.</div><div class="muted small" id="prev-prog"></div></div>`, back);
+  let done = false;
+  const stop = () => { if (!done) api.invoke("cancel_preview").catch(() => {}); };
+  $("#modal-foot").onclick = (e) => { if (e.target.closest("[data-x=close]")) { stop(); closeModal(); } };
+  previewStop = stop;
+  let p;
+  try {
+    p = await api.invoke("preview_job", { job });
+  } catch (e) {
+    if ($("#modal-title").textContent === title) $("#modal-body").innerHTML = `<div class="form-error">${esc(e)}</div>`;
+    return;
+  } finally {
+    done = true;
+    previewStop = null;
+  }
+  if ($("#modal").hidden || $("#modal-title").textContent !== title) return;
+  const label = (a) => (PREVIEW_ACTIONS[a] || ["", a])[1].replace("destination", R).replace("source", L);
+  const dels = p.delete_left + p.delete_right;
+  const n = (x) => x.toLocaleString();
+  const head = p.items.length || p.more
+    ? `<p class="muted" style="margin-top:0">If you sync now, Skink Sync will:</p>
+       <div class="stats prev-stats">
+         ${p.to_right ? `<span>Copy to the ${R}</span><b>${n(p.to_right)}</b>` : ""}
+         ${p.to_left ? `<span>Copy to the ${L}</span><b>${n(p.to_left)}</b>` : ""}
+         ${p.renames ? `<span>Rename (no re-copy)</span><b>${n(p.renames)}</b>` : ""}
+         ${p.delete_right ? `<span>Remove from the ${R}</span><b class="neg">${n(p.delete_right)}</b>` : ""}
+         ${p.delete_left ? `<span>Remove from the ${L}</span><b class="neg">${n(p.delete_left)}</b>` : ""}
+         ${p.conflicts ? `<span>Changed on both sides</span><b>${n(p.conflicts)}</b>` : ""}
+         <span>Data to transfer</span><b>${bytes(p.bytes)}</b>
+       </div>
+       ${dels && job.versioning && job.versioning.enabled ? `<div class="hint">Removed and replaced files are kept in Versions &amp; recovery, so they can be restored.</div>` : dels ? `<div class="form-error" style="margin:10px 0 0">Version history is off for this job: removed files can't be restored by Skink Sync.</div>` : ""}`
+    : `<div class="center"><div class="prev-ok">\u2713</div><b>Already in sync</b><div class="muted">${n(p.files)} files checked \u2014 the next sync has nothing to do.</div></div>`;
+  const rows = p.items.map((i) => {
+    const [sym, , cls] = PREVIEW_ACTIONS[i.action] || ["", "", ""];
+    const path = i.to ? `${esc(i.path)} <span class="muted">\u2192</span> ${esc(i.to)}` : esc(i.path);
+    return `<div class="li prev ${cls}"><span class="prev-sym">${sym}</span><div class="grow"><div class="name">${path}</div><div class="muted small">${label(i.action)}</div></div><span class="muted small">${i.size ? bytes(i.size) : ""}</span></div>`;
+  }).join("");
+  $("#modal-body").innerHTML = head + (rows ? `<div class="list" style="margin-top:12px">${rows}</div>` : "") +
+    (p.more ? `<div class="muted small" style="margin-top:8px">\u2026and ${n(p.more)} more.</div>` : "");
+  if (!stacked && job.id && (p.items.length || p.more)) {
+    $("#modal-foot").innerHTML = back + `<button class="btn btn-primary" data-x="run">Sync now</button>`;
+    $("#modal-foot").onclick = async (e) => {
+      const x = e.target.closest("[data-x]")?.dataset.x;
+      if (x === "close") return closeModal();
+      if (x === "run") { closeModal(); await call("run_job", { id: job.id }); toast("Sync started"); }
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1531,6 +1619,7 @@ function confirmDeactivate() {
   api.listen("snapshot", (s) => {
     snap = s;
     render();
+    renderPreviewProgress();
   });
   // Keep relative times fresh.
   setInterval(() => view === "jobs" && render(), 30000);
@@ -1560,7 +1649,7 @@ function demoBackend() {
     ],
     jobs: [
       { ...structuredClone(DEFAULT_JOB), id: "a", name: "Documents Backup", left: "C:\\Users\\Kim\\Documents", right: "D:\\Cloud\\Backups\\Documents", mode: "backup",
-        status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 660_000, last_report: { files: 4812, errors: [
+        status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 240_000, retry_at: now + 240_000, retries: 2, last_report: { files: 4812, errors: [
           "Clients/2026/Site scans/scan_cloud_0.e57: online-only: stored in the cloud, not on this computer",
           "Accounts/Ledger 2026.xlsx: The process cannot access the file because it is being used by another process. (os error 32)",
         ] } } },
@@ -1599,6 +1688,19 @@ function demoBackend() {
     delete_job: ({ id }) => { state.jobs = state.jobs.filter((x) => x.id !== id); emit(); },
     pick_folder: () => "C:\\Users\\Kim\\Music",
     open_folder: () => {},
+    cancel_preview: () => null,
+    preview_job: ({ job }) => new Promise((res) => setTimeout(() => res(job.id === "j3" ? { files: 812, to_right: 0, to_left: 0, bytes: 0, delete_left: 0, delete_right: 0, renames: 0, conflicts: 0, items: [], more: 0 } : {
+      files: 4812, to_right: 3, to_left: 1, bytes: 26_400_000, delete_left: 0, delete_right: 2, renames: 1, conflicts: 1, more: 0,
+      items: [
+        { action: "delete_right", path: "Old/draft-v1.docx", size: 48_200 },
+        { action: "delete_right", path: "Old/notes.txt", size: 1_200 },
+        { action: "conflict", path: "Budget 2027.xlsx", size: 88_000 },
+        { action: "copy_to_left", path: "Photos/IMG_2041.jpg", size: 4_100_000 },
+        { action: "copy_to_right", path: "Projects/plan.pdf", size: 2_300_000 },
+        { action: "copy_to_right", path: "Projects/site.mp4", size: 19_800_000 },
+        { action: "copy_to_right", path: "Projects/readme.md", size: 2_000 },
+        { action: "rename_right", path: "Reports/q3.xlsx", to: "Reports/Q3 final.xlsx", size: 120_000 },
+      ] }), 600)),
     verify_job: () => new Promise((res) => setTimeout(() => res({ checked: 4812, matched: 4810, bytes: 9.4e9, mismatched: ["Reports/Q3 summary.xlsx"], missing_right: ["Notes/todo.txt"], missing_left: [], unreadable: [], score: 99.96 }), 900)),
     list_versions: () => [
       { side: "right", path: "Reports/Important_Report.docx", version: "x", time: "2026-12-15 09:12:44", size: 182_000 },
