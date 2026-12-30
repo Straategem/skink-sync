@@ -874,7 +874,8 @@ function confirmForgetLogins() {
 function confirmEraseData() {
   modal("Erase all Skink Sync data?",
     `<p>This removes <b>everything Skink Sync keeps on this computer</b>: all connection logins, every job and setting, and the activity history.</p>
-     <p>Your actual files and any kept versions beside them are <b>not touched</b>. Skink Sync will close and start fresh, as if newly installed.</p>
+     <p>The older versions of files it has kept are removed too, so you can't restore them afterwards.</p>
+     <p>Your actual files are <b>not touched</b>. Skink Sync will close and start fresh, as if newly installed.</p>
      <label class="erase-confirm"><input type="checkbox" id="erase-ack" /> I understand this can't be undone.</label>`,
     `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-danger" data-x="ok" disabled>${ICON.trash} Erase everything</button>`, true);
   const okBtn = () => $('[data-x="ok"]', $("#modal-foot"));
