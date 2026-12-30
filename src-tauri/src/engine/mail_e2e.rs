@@ -24,7 +24,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::config::{Job, SyncMode};
 use super::store::local::Local;
-use super::store::{imap as imapstore, Connection, Secret, Store};
+use super::store::{imap as imapstore, pop3 as pop3store, Connection, Secret, Store};
 use super::sync::{run, Ctx, RunReport};
 use super::throttle::Throttle;
 
@@ -376,5 +376,74 @@ fn mail_e2e_copy_to_another_address() {
     let s3 = server_messages("sam@test.local", "sampass");
     assert_eq!(s3.values().map(|v| v.len()).sum::<usize>(), inbox + folders, "restore recreated every message");
     println!("OK");
+}
+
+
+fn pop3_for(user: &str, pass: &str, port: u16) -> Result<Box<dyn Store>, String> {
+    let mut options = BTreeMap::new();
+    options.insert("insecure".to_string(), "1".to_string());
+    if port == 3110 {
+        options.insert("starttls".to_string(), "1".to_string());
+    }
+    let c = Connection { id: format!("pop-{user}"), name: user.into(), kind: "pop3".into(), host: "127.0.0.1".into(), port, username: user.into(), options };
+    pop3store::open(&c, &Secret { password: pass.into(), ..Default::default() }, "")
+}
+
+/// POP3 download-for-backup: the inbox lands in the folder byte for byte, under the same names an
+/// IMAP backup uses; re-runs copy nothing; new mail is picked up; nothing is ever removed from the
+/// server; and a server without encryption is refused rather than sent the password.
+#[test]
+#[ignore]
+fn mail_e2e_pop3_backup() {
+    let Some(base) = enabled() else { return };
+    purge();
+    let inbox = seed_alex();
+    let server: BTreeMap<String, Vec<Vec<u8>>> =
+        server_messages("alex@test.local", "alexpass").into_iter().filter(|(m, _)| m == "INBOX").collect();
+    assert_eq!(server["INBOX"].len(), inbox);
+
+    let folder = base.join("pop3-backup");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    let pop = pop3_for("alex@test.local", "alexpass", 3995).unwrap();
+    let local = Local::new(&folder);
+    let r = Run::new(&base, "pop3-backup", SyncMode::Backup, pop.as_ref(), &local);
+
+    println!("POP3 first backup ({inbox} messages)");
+    let rep = r.go("first");
+    assert!(rep.errors.is_empty(), "errors on first POP3 backup: {:?}", rep.errors);
+    assert_eq!(rep.copied as usize, inbox);
+    let files = eml_files(&folder);
+    assert_backup_matches(&server, &files);
+
+    // Same names as an IMAP backup of the same inbox.
+    let imap_folder = base.join("pop3-vs-imap");
+    let _ = fs::remove_dir_all(&imap_folder);
+    fs::create_dir_all(&imap_folder).unwrap();
+    let imap = store_for("alex@test.local", "alexpass", "INBOX");
+    let imap_local = Local::new(&imap_folder);
+    Run::new(&base, "pop3-vs-imap", SyncMode::Backup, imap.as_ref(), &imap_local).go("imap reference");
+    let imap_names: Vec<String> = eml_files(&imap_folder).keys().cloned().collect();
+    let pop_names: Vec<String> = files.keys().map(|k| k.trim_start_matches("INBOX/").to_string()).collect();
+    assert_eq!(pop_names, imap_names, "POP3 and IMAP backups should name messages the same way");
+
+    println!("re-run with nothing new");
+    let rep = r.go("re-run");
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.copied, 0, "a re-run must copy nothing");
+
+    println!("a new message arrives");
+    smtp_send("alex@test.local", &msg(Some("<pop-new@example.org>"), "Via POP", "Thu, 05 Dec 2024 08:00:00 +1000", "Fresh."));
+    let rep = r.go("incremental");
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(rep.copied, 1);
+    let after = server_messages("alex@test.local", "alexpass");
+    assert_eq!(after["INBOX"].len(), inbox + 1, "POP3 backup must never remove mail from the server");
+
+    println!("plain POP3 without encryption is refused");
+    match pop3_for("alex@test.local", "alexpass", 3110).and_then(|s| s.check_root()) {
+        Ok(()) => println!("  (server offered STLS: connected encrypted)"),
+        Err(e) => assert!(e.contains("encryption") || e.contains("secure session"), "unexpected error: {e}"),
+    }
 }
 

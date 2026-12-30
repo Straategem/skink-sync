@@ -189,6 +189,10 @@ Then, from `src-tauri` (use a fresh server each time: GreenMail keeps mailboxes 
 
     SKINK_MAIL_E2E=1 SKINK_E2E_A=<empty temp folder> cargo test --release mail_e2e -- --ignored --test-threads=1 --nocapture
 
-Covers: backup of 12 tricky messages in 4 mailboxes to a folder (byte-exact), re-runs copy nothing,
+Covers (IMAP): backup of 12 tricky messages in 4 mailboxes to a folder (byte-exact), re-runs copy nothing,
 incremental runs copy only new mail, server deletions are kept in the backup, copying one account
 to another without duplicates, and restoring a backup into an empty account.
+
+Covers (POP3, `mail_e2e_pop3_backup`): byte-exact inbox backup over POP3S, the same file names as
+an IMAP backup, re-runs copy nothing, new mail is picked up, nothing is removed from the server,
+and a plain (unencrypted) POP3 server is refused.

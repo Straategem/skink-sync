@@ -69,6 +69,7 @@ connects directly to:
 | **WebDAV** (Nextcloud, ownCloud, NAS boxes…) | ✅ Built in |
 | **S3-compatible** (Amazon S3, Backblaze B2, Wasabi, Cloudflare R2, MinIO) | ✅ Built in |
 | **IMAP e-mail** (sync a mailbox to another address, with no duplicates) | ✅ Built in |
+| **POP3 e-mail backup** (download an inbox to a folder as .eml files; never changes the server) | ✅ Built in |
 | **Google Drive, Dropbox, OneDrive** (direct sign-in) | 🚧 Code written; needs app registrations ([help wanted](https://github.com/Straategem/skink-sync/issues)) |
 
 ## ☕ Support the project

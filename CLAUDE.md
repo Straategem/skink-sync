@@ -54,7 +54,8 @@ on **Windows, macOS and Linux**.
 Works with anything the OS shows as a folder (local and external disks, network shares/NAS, the
 local folders of OneDrive, Dropbox, Google Drive and iCloud Drive) **and** with built-in connections:
 **SFTP, FTP, FTPS, WebDAV, S3-compatible storage** (Amazon S3, Backblaze B2, Wasabi, Cloudflare R2,
-MinIO), **IMAP e-mail** (sync a mailbox to another address) and **Google Drive, Dropbox and
+MinIO), **IMAP e-mail** (sync a mailbox to another address), **POP3 e-mail backup** (read-only:
+download an inbox as .eml files) and **Google Drive, Dropbox and
 OneDrive** (browser sign-in). Connections are added in
 Settings → Connections or straight from the New job form. Passwords, keys and sign-in tokens are
 stored only in the system keychain (Windows Credential Manager / macOS Keychain / Secret Service).
@@ -77,7 +78,7 @@ for Mac/Linux.
 | Plugins | tauri-plugin-dialog, -autostart, -single-instance, -notification |
 | Sync engine | pure Rust: blake3, walkdir, notify 8, globset, filetime, chrono, serde |
 | HTTP (WebDAV, S3, cloud APIs) | ureq 2 (blocking, rustls) |
-| Remote protocols | ssh2 (SFTP), suppaftp (FTP/FTPS, rustls), imap 2 + native-tls (IMAP e-mail), keyring (system keychain) |
+| Remote protocols | ssh2 (SFTP), suppaftp (FTP/FTPS, rustls), imap 2 + native-tls (IMAP e-mail), own POP3 client on native-tls, keyring (system keychain) |
 | UI | plain HTML/CSS/JS in `ui/` — no framework, **no build step**: Tauri embeds `ui/` as is |
 | Licence | MIT (`LICENSE`); contributions accepted under MIT |
 | CI | GitHub Actions (`.github/workflows/release.yml`), tauri-action, Win/macOS universal/Ubuntu |
@@ -224,6 +225,11 @@ lightness and control over bandwidth.
 - **E-mail (IMAP):** mailboxes are indexed by UID + UIDVALIDITY; exact sizes come from the message
   bytes (`Store::sizes_exact()` is false for IMAP, so comparisons use dates/hashes, not listed
   sizes). Tested end to end against GreenMail (`engine/mail_e2e.rs`, see TESTING.md).
+- **E-mail (POP3, `store/pop3.rs`):** read-only and always encrypted (TLS, or STLS on port 110; no
+  plaintext). Only allowed as the Source of a Backup/Mirror job (`save_job`). Messages appear as
+  `INBOX/<id>.eml` with the same names IMAP uses (Message-ID, else a hash of the Date header's
+  timestamp, subject and sender), so POP3 and IMAP backups of one account match. Never sends
+  DELE. A new session per listing (a POP3 session sees a snapshot of the mailbox).
 - **Micro footprint:** the background scheduler sleeps for seconds when idle and is woken instantly
   by the file watcher (no fixed polling); idle CPU is effectively zero and idle RAM ~15–30 MB. Keep
   it this way — don't reintroduce fixed-interval polling loops.

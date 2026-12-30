@@ -604,6 +604,7 @@ const KINDS = {
   webdav: { label: "WebDAV", desc: "Nextcloud, ownCloud, NAS WebDAV", cls: "k-purple" },
   s3: { label: "S3", desc: "Amazon S3, Backblaze B2, Wasabi, R2, MinIO", cls: "k-red" },
   imap: { label: "Email (IMAP)", desc: "Sync a mailbox — Fastmail, iCloud, Yahoo, self-hosted", cls: "k-green", port: 993 },
+  pop3: { label: "Email (POP3)", desc: "Back up an inbox to a folder (download only)", cls: "k-green", port: 995 },
   gdrive: { label: "Google Drive", desc: "Sign in with your Google account", cls: "k-yellow", oauth: true, soon: true },
   dropbox: { label: "Dropbox", desc: "Sign in with your Dropbox account", cls: "k-blue", oauth: true, soon: true },
   onedrive: { label: "OneDrive", desc: "Personal, Work or School account", cls: "k-purple", oauth: true, soon: true },
@@ -621,6 +622,7 @@ const KIND_ICON = {
   ftps: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#0a7ff5;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3" width="15" height="6.5" rx="2"/><rect x="2.5" y="12" width="9" height="6.5" rx="2"/><path d="M6 6.2h.01M6 15.2h.01"/><rect x="14" y="15" width="8" height="6" rx="1.5" fill="#0a7ff5"/><path d="M15.8 15v-1.6a2.2 2.2 0 0 1 4.4 0V15"/></svg>',
   ftp: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#8a7560;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/></svg>',
   imap: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#1f8f4e;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="19" height="15" rx="2.5"/><path d="M3.5 6.5l8.5 6 8.5-6"/></svg>',
+  pop3: '<svg viewBox="0 0 24 24" style="fill:none;stroke:#1f8f4e;stroke-width:2" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4.5" width="13" height="11" rx="2"/><path d="M3.5 6.5l6 4.2 6-4.2"/><path d="M19.5 9v10M16.5 16l3 3 3-3"/></svg>',
 };
 const ICON_UNKNOWN = '<svg viewBox="0 0 24 24" style="fill:none;stroke:#a8937a;stroke-width:2" stroke-linecap="round"><path d="M7 18h10a4 4 0 0 0 .5-8A6 6 0 0 0 6 9.5 4.3 4.3 0 0 0 7 18z"/></svg>';
 /** The service icon in its tile. size: "sm" (20px), "md" (32px) or "lg" (40px). */
@@ -718,6 +720,12 @@ function editConnection(existing, onSaved, kind = "") {
       ${connField("host", "WebDAV address", c.host, { ph: "https://cloud.example.com/remote.php/dav/files/alex/" })}
       <div class="grid2">${connField("username", "User name", c.username, { auto: false })}${connField("password", "Password", "", { type: "password", ph: pwPh, auto: false })}</div>
       <div class="hint">Tip: for Nextcloud use an app password (Settings → Security).</div>`;
+    if (k === "pop3") return `
+      ${connField("name", "Name", c.name, { ph: "e.g. Old ISP mailbox" })}
+      <div class="grid2 host-port">${connField("host", "POP3 server", c.host, { ph: "pop.example.com" })}${connField("port", "Port", c.port || "", { type: "number", ph: "995" })}</div>
+      <div class="grid2">${connField("username", "User name or email", c.username, { auto: false })}${connField("password", "Password or app password", "", { type: "password", ph: pwPh, auto: false })}</div>
+      <div class="hint">POP3 can only read your inbox, so it is download-only: use it as the <b>Source</b> of a Backup job and Skink Sync saves every message as an .eml file. Nothing is ever deleted or changed on the server. Always encrypted (port 995, or 110 with STARTTLS).</div>
+      ${toggle("insecure", "Allow self-signed certificate", "Only for a mail server on your own network with a self-signed certificate.", o.insecure === "1")}`;
     if (k === "imap") return `
       ${connField("name", "Name", c.name, { ph: "e.g. Fastmail" })}
       <div class="grid2 host-port">${connField("host", "IMAP server", c.host, { ph: "imap.fastmail.com" })}${connField("port", "Port", c.port || "", { type: "number", ph: "993" })}</div>
@@ -759,7 +767,7 @@ function editConnection(existing, onSaved, kind = "") {
     if (v("port")) out.port = +v("port").value || 0;
     if (!out.name && out.kind) out.name = out.kind === "s3" ? (out.options.bucket || "S3") : (out.host ? out.host.replace(/^\w+:\/\//, "").split(/[/:]/)[0] : KINDS[out.kind].label);
     for (const f of ["bucket", "region", "key_file"]) if (v(f)) out.options[f] = v(f).value.trim();
-    for (const f of ["path_style", "implicit"]) if (v(f)) out.options[f] = v(f).checked ? "1" : "";
+    for (const f of ["path_style", "implicit", "insecure"]) if (v(f)) out.options[f] = v(f).checked ? "1" : "";
     const pw = v("password") ? v("password").value : "";
     const secret = c.kind === "s3" ? { secret_key: pw } : { password: pw };
     return { conn: out, secret };

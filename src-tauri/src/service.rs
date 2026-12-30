@@ -380,8 +380,14 @@ impl Service {
                     }
                 }
                 Location::Remote { conn, .. } => {
-                    if !self.config.lock().unwrap().connections.iter().any(|c| c.id == conn) {
-                        return Err(format!("{label} location uses a connection that no longer exists"));
+                    let kind = self.config.lock().unwrap().connections.iter().find(|c| c.id == conn).map(|c| c.kind.clone());
+                    match kind {
+                        None => return Err(format!("{label} location uses a connection that no longer exists")),
+                        // Read-only: never written to, so only the source (left) of a one-way job.
+                        Some(k) if k == "pop3" && (label != "Left" || job.mode == crate::engine::config::SyncMode::TwoWay) => {
+                            return Err("A POP3 mailbox can only be backed up: make it the Source of a Backup or Mirror job.".into());
+                        }
+                        Some(_) => {}
                     }
                 }
             }

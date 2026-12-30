@@ -212,7 +212,7 @@ fn strip_prefix_dir(path: &str, prefix: &str) -> String {
 }
 
 /// Split a message rel path `mailbox/dir/<id>.eml` into (`mailbox/dir`, `id`).
-fn split_rel(rel: &str) -> (String, String) {
+pub(super) fn split_rel(rel: &str) -> (String, String) {
     let rel = rel.trim_matches('/');
     let (dir, file) = match rel.rsplit_once('/') {
         Some((d, f)) => (d.to_string(), f),
@@ -239,7 +239,7 @@ fn sanitise_id(s: &str) -> String {
 
 /// A stable filename for a message: its Message-ID, or a hash of its envelope when it has none, so
 /// the same message resolves to the same name on every server.
-fn file_id(message_id: Option<&[u8]>, envelope_key: &str) -> String {
+pub(super) fn file_id(message_id: Option<&[u8]>, envelope_key: &str) -> String {
     if let Some(mid) = message_id {
         let s = String::from_utf8_lossy(mid);
         let clean = sanitise_id(&s);
@@ -251,7 +251,7 @@ fn file_id(message_id: Option<&[u8]>, envelope_key: &str) -> String {
 }
 
 /// Extract the `Message-ID` header value (with its angle brackets) from raw message bytes.
-fn message_id_in(raw: &[u8]) -> Option<String> {
+pub(super) fn message_id_in(raw: &[u8]) -> Option<String> {
     // Headers run to the first blank line.
     let end = find(raw, b"\r\n\r\n").map(|i| i).or_else(|| find(raw, b"\n\n")).unwrap_or(raw.len());
     let head = String::from_utf8_lossy(&raw[..end]);
@@ -299,9 +299,15 @@ fn dt_to_ns(dt: DateTime<FixedOffset>) -> i64 {
 /// A key identifying a message when it has no Message-ID: its Date header, subject and sender.
 /// Deliberately not its size: servers report sizes differently, and the key must give the same
 /// name on every server or a backup would copy the message again on every run.
-fn envelope_key(date: Option<&[u8]>, subject: Option<&[u8]>, from: &str) -> String {
-    let field = |f: Option<&[u8]>| f.map(|c| String::from_utf8_lossy(c).into_owned()).unwrap_or_default();
-    format!("{}|{}|{}", field(date), field(subject), from.to_ascii_lowercase())
+pub(super) fn envelope_key(date: Option<&[u8]>, subject: Option<&[u8]>, from: &str) -> String {
+    let field = |f: Option<&[u8]>| f.map(|c| String::from_utf8_lossy(c).trim().to_string()).unwrap_or_default();
+    // The date as a moment in time, not as text: servers re-format the Date header in IMAP
+    // envelopes (time zone, a trailing "(AEDT)"), and POP3 sees the original.
+    let raw = field(date);
+    let when = chrono::DateTime::parse_from_rfc2822(raw.split(" (").next().unwrap_or(&raw).trim())
+        .map(|t| t.timestamp().to_string())
+        .unwrap_or(raw);
+    format!("{}|{}|{}", when, field(subject), from.to_ascii_lowercase())
 }
 
 /// `mailbox@host` of the first From address of a fetched message, or "".
@@ -324,7 +330,7 @@ fn message_name(f: &imap::types::Fetch) -> String {
 }
 
 /// Root-relative path of a message `id` in folder `rel_dir`.
-fn message_rel(rel_dir: &str, id: &str) -> String {
+pub(super) fn message_rel(rel_dir: &str, id: &str) -> String {
     if rel_dir.is_empty() {
         format!("{id}.eml")
     } else {
@@ -757,6 +763,11 @@ mod tests {
         assert_eq!(a, b);
         assert!(a.starts_with("nomsgid-"));
         assert_ne!(a, file_id(None, &envelope_key(Some(b"Mon, 2 Dec 2024"), Some(b"Other"), "a@b.com")));
+        // The same moment written differently (as servers do in IMAP envelopes) gives the same key.
+        assert_eq!(
+            envelope_key(Some(b"Mon, 02 Dec 2024 13:00:00 +1000"), Some(b"x"), "a@b.c"),
+            envelope_key(Some(b"Mon, 2 Dec 2024 14:00:00 +1100 (AEDT)"), Some(b"x"), "a@b.c")
+        );
     }
 
     #[test]
