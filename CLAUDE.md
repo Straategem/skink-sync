@@ -192,8 +192,12 @@ lightness and control over bandwidth.
   **Support** opens GitHub Discussions. Cloud-provider requests open the feature form.
 - **Credit:** "Made with ♥ by Straategem" appears in the app (footer under the main view, linking to
   github.com/Straategem, skinksync.app and the repo), on the website and at the end of the README.
-- **Website:** https://skinksync.app, a static site on Cloudflare, in its own **private** repo
-  `Straategem/skinksync-site`.
+- **Website:** a single static page (no build step) in its own **private** repo
+  `Straategem/skinksync-site`, served by Cloudflare Workers static assets (worker `skinksync-site`,
+  `npx wrangler deploy`). Live at https://skinksync-site.wow-web-design-account.workers.dev; meant
+  for https://skinksync.app, but as of 30 Dec 2026 that domain is **not registered** yet (the .app
+  registry has no record of it). Once it is in the Cloudflare account, add it as a custom domain
+  on the worker.
 - **Donations:** a red ♥ **Donate** pill in the top bar, the README badge/section and
   `.github/FUNDING.yml` (GitHub Sponsor button) all point to Ko-fi: https://ko-fi.com/straategem.
   Donations are optional and unlock nothing in the app.
