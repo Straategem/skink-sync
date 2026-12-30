@@ -1,0 +1,13 @@
+# cargo-audit configuration. Every ignored advisory needs a reason; revisit on each release.
+[advisories]
+ignore = [
+  # zbus 4.4.0 / zvariant 4.2.0 (and zbus_names 3) appear in Cargo.lock only through keyring's weak
+  # `secret-service?/crypto-rust` feature: the crate is never compiled (`cargo tree -i` is empty).
+  "RUSTSEC-2026-0724",
+  "RUSTSEC-2026-0740",
+  "RUSTSEC-2026-0741",
+  # lexical-core 0.7 via imap 2 -> imap-proto 0.10 -> nom 5: unsound float parsing, not used for
+  # anything a mail server sends us. Removed by moving to imap 3 (tracked in the roadmap).
+  "RUSTSEC-2023-0086",
+]
+informational_warnings = ["unmaintained", "yanked"]

@@ -589,6 +589,7 @@ impl Service {
     // ---------- connections ----------
 
     fn stores(&self, job: &Job) -> Result<(Box<dyn Store>, Box<dyn Store>), String> {
+        self.pin_sftp_hosts();
         let conns = self.config.lock().unwrap().connections.clone();
         Ok((store::open(&job.left, &conns)?, store::open(&job.right, &conns)?))
     }
@@ -639,7 +640,26 @@ impl Service {
         )
     }
 
+    /// Record the host key of any SFTP connection that has none yet (trust on first use), before
+    /// anything signs in: fetching the key sends no credentials. Servers that can't be reached
+    /// stay unpinned, and connecting to them is refused until they can.
+    fn pin_sftp_hosts(&self) {
+        let unpinned: Vec<Connection> =
+            self.config.lock().unwrap().connections.iter().filter(|c| c.kind == "sftp" && c.opt("host_key").is_empty()).cloned().collect();
+        for c in unpinned {
+            let Ok(fp) = crate::engine::store::sftp::server_fingerprint(&c, &Secret::default()) else { continue };
+            let mut cfg = self.config.lock().unwrap();
+            if let Some(x) = cfg.connections.iter_mut().find(|x| x.id == c.id && x.opt("host_key").is_empty()) {
+                x.options.insert("host_key".into(), fp.clone());
+                let _ = self.save_config(&cfg);
+                drop(cfg);
+                self.log(&c.name, "info", format!("Recorded the server's identity ({fp})"));
+            }
+        }
+    }
+
     fn connection(&self, id: &str) -> Result<Connection, String> {
+        self.pin_sftp_hosts();
         self.config.lock().unwrap().connections.iter().find(|c| c.id == id).cloned().ok_or_else(|| "Connection not found".into())
     }
 
@@ -758,6 +778,19 @@ impl Service {
             if !sec.refresh_token.is_empty() { cur.refresh_token = sec.refresh_token; }
             secrets::save(&draft_id, &cur)?;
             c.id = draft_id.clone();
+        }
+        // Record the SFTP server's identity before signing in (no credentials are sent for this).
+        if c.kind == "sftp" && c.opt("host_key").is_empty() {
+            let fp = crate::engine::store::sftp::server_fingerprint(&c, &Secret::default());
+            match fp {
+                Ok(fp) => {
+                    c.options.insert("host_key".into(), fp);
+                }
+                Err(e) => {
+                    secrets::remove(&draft_id);
+                    return Err(e);
+                }
+            }
         }
         let res = store::open_remote(&c, "").and_then(|s| {
             s.check_root()?;

@@ -16,6 +16,10 @@ use std::io::{BufReader, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// Cap on one listing reply: far above any real folder, but a broken or hostile server cannot
+/// make Skink Sync read an endless reply into memory.
+const MAX_LISTING_BYTES: u64 = 256 * 1024 * 1024;
+
 use hmac::{Hmac, Mac};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use quick_xml::events::Event;
@@ -429,7 +433,7 @@ impl S3 {
             q.push(("max-keys", m));
         }
         let resp = self.send("GET", None, &q, &[], Body::Empty).map_err(|e| self.explain(e, "the listing"))?;
-        parse_listing(BufReader::new(resp.into_reader()))
+        parse_listing(BufReader::new(resp.into_reader().take(MAX_LISTING_BYTES)))
     }
 
     fn head(&self, rel: &str) -> Result<Option<Meta>, String> {
@@ -458,7 +462,7 @@ impl S3 {
         let part_size = self.part_size.max(size.div_ceil(10_000).div_ceil(mib) * mib);
         let resp = self.send("POST", Some(key), &[("uploads", "")], meta, Body::Empty).map_err(|e| self.explain(e, "the upload"))?;
         let mut upload_id = String::new();
-        walk_xml(BufReader::new(resp.into_reader()), |p, t| {
+        walk_xml(BufReader::new(resp.into_reader().take(MAX_LISTING_BYTES)), |p, t| {
             if p == "UploadId" {
                 upload_id = t.trim().to_string();
             }

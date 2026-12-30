@@ -244,7 +244,15 @@ fn connect(c: &Cfg) -> Result<Sess, String> {
     // Host-key pinning (trust on first use): the server's key is remembered the first time the
     // connection is saved; if it ever differs, refuse — the server was reinstalled, or something is
     // impersonating it. We never sign in (never send the password or key) to a server we can't trust.
-    if !c.host_key.is_empty() {
+    if c.host_key.is_empty() {
+        // Never send a password or key to a server whose identity has not been recorded first.
+        return Err(format!(
+            "Skink Sync has not recorded the identity of {at} yet, so it will not sign in. \
+             It is recorded automatically when the server can be reached; open the connection in \
+             Settings → Connections and save it again if this persists."
+        ));
+    }
+    {
         let got = ssh.host_key().map(|(k, _)| fingerprint(k));
         if got.as_deref() != Some(c.host_key.as_str()) {
             return Err(format!(
@@ -748,6 +756,11 @@ pub(super) mod tests {
             }
         }
         let s = Secret { password: parts[3].into(), ..Default::default() };
+        // Like the app: pin the test server's identity first (sign-in is refused without it).
+        if kind == "sftp" && c.opt("host_key").is_empty() {
+            let fp = super::server_fingerprint(&c, &Secret::default()).expect("test SFTP server reachable");
+            c.options.insert("host_key".into(), fp);
+        }
         Some((c, s, parts[4].trim_matches('/').into()))
     }
 

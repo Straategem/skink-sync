@@ -189,15 +189,13 @@ lightness and control over bandwidth.
   screen) was removed entirely, and a leftover `licence.json` is deleted on start. Don't
   reintroduce accounts or keys.
 - **Report Bug / Beta feedback** open the matching GitHub issue form with version and OS pre-filled;
-  **Support** opens GitHub Discussions. Cloud-provider requests open the feature form.
+  **Support** opens GitHub Discussions (the website links the same page), not the Straategem site. Cloud-provider requests open the feature form.
 - **Credit:** "Made with ♥ by Straategem" appears in the app (footer under the main view, linking to
   github.com/Straategem, skinksync.app and the repo), on the website and at the end of the README.
 - **Website:** a single static page (no build step) in its own **private** repo
   `Straategem/skinksync-site`, served by Cloudflare Workers static assets (worker `skinksync-site`,
-  `npx wrangler deploy`). Live at https://skinksync-site.wow-web-design-account.workers.dev; meant
-  for https://skinksync.app, but as of 30 Dec 2026 that domain is **not registered** yet (the .app
-  registry has no record of it). Once it is in the Cloudflare account, add it as a custom domain
-  on the worker.
+  `npx wrangler deploy`), live at **https://skinksync.app** (www redirects to it, http → https,
+  HSTS + strict CSP in `public/_headers`). The workers.dev address is turned off.
 - **Donations:** a red ♥ **Donate** pill in the top bar, the README badge/section and
   `.github/FUNDING.yml` (GitHub Sponsor button) all point to Ko-fi: https://ko-fi.com/straategem.
   Donations are optional and unlock nothing in the app.
@@ -212,9 +210,20 @@ lightness and control over bandwidth.
   into a full crash of the background app). No obfuscation: the code is public.
 - **Version label:** "v0.5 BETA" (derived from the package version). Releases are GitHub
   pre-releases built by CI from a `v*` tag; older (1.0.0 private draft) releases were deleted.
-- **SFTP host-key pinning:** a server's host key is pinned (trust on first use) when the connection
-  is saved; every later connection refuses to sign in if the key has changed. Stored in the
-  connection's `host_key` option.
+- **SFTP host-key pinning:** a server's host key is recorded (trust on first use; fetching it sends
+  no credentials) before Skink Sync ever signs in; a connection with no recorded key is refused,
+  and a changed key is refused. Stored in the connection's `host_key` option.
+- **Security model (keep it):** names from servers that could escape the job folder are refused
+  (`util::unsafe_rel`, checked in `scan`; `abs` can never leave the root); a sync deleting more
+  than half of the synced files (at least 50) stops unless the job's one-off `allow_mass_delete` is
+  set; IMAP messages and WebDAV/S3 listing replies are capped at 256 MB; UI commands only accept
+  existing job ids, job folders (`open_folder`) and https links to github.com, ko-fi.com and
+  skinksync.app (`open_link`). See SECURITY.md. CI (`ci.yml`) runs tests + `cargo audit`
+  (policy: `src-tauri/.cargo/audit.toml`) + `npm audit` on every PR; actions are pinned by SHA;
+  releases get SHA256SUMS + build-provenance attestations; main and `v*` tags are protected.
+- **E-mail (IMAP):** mailboxes are indexed by UID + UIDVALIDITY; exact sizes come from the message
+  bytes (`Store::sizes_exact()` is false for IMAP, so comparisons use dates/hashes, not listed
+  sizes). Tested end to end against GreenMail (`engine/mail_e2e.rs`, see TESTING.md).
 - **Micro footprint:** the background scheduler sleeps for seconds when idle and is woken instantly
   by the file watcher (no fixed polling); idle CPU is effectively zero and idle RAM ~15–30 MB. Keep
   it this way — don't reintroduce fixed-interval polling loops.

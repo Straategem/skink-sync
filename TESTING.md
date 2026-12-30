@@ -176,3 +176,19 @@ timestamp URL) in `src-tauri/tauri.conf.json`, or a `signCommand` for cloud sign
 change is needed; the runner must have the certificate available.
 
 After adding either, run the **Build installers** workflow and confirm the download no longer warns.
+
+## E-mail (IMAP) end-to-end tests
+
+Run a local GreenMail server (Java; `greenmail-standalone` from Maven Central):
+
+    java -Dgreenmail.setup.test.all -Dgreenmail.hostname=127.0.0.1 \
+         -Dgreenmail.users=alex:alexpass@test.local,sam:sampass@test.local \
+         -Dgreenmail.users.login=email -jar greenmail.jar
+
+Then, from `src-tauri` (use a fresh server each time: GreenMail keeps mailboxes until restarted):
+
+    SKINK_MAIL_E2E=1 SKINK_E2E_A=<empty temp folder> cargo test --release mail_e2e -- --ignored --test-threads=1 --nocapture
+
+Covers: backup of 12 tricky messages in 4 mailboxes to a folder (byte-exact), re-runs copy nothing,
+incremental runs copy only new mail, server deletions are kept in the backup, copying one account
+to another without duplicates, and restoring a backup into an empty account.

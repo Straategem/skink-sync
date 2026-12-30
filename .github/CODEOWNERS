@@ -1,0 +1,4 @@
+# Every change needs a maintainer's eyes; build and release files especially.
+*                    @Straategem
+/.github/            @Straategem
+/src-tauri/Cargo.*   @Straategem

@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// Cap on one listing reply: far above any real folder, but a broken or hostile server cannot
+/// make Skink Sync read an endless reply into memory.
+const MAX_LISTING_BYTES: u64 = 256 * 1024 * 1024;
+
 use base64::Engine as _;
 use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use quick_xml::events::Event;
@@ -297,7 +301,7 @@ impl WebDav {
             .set("Content-Type", "application/xml; charset=utf-8")
             .send_string(PROPFIND_BODY);
         match self.run(r)? {
-            Resp::Ok(resp) => parse_multistatus(BufReader::new(resp.into_reader())).map(Ok),
+            Resp::Ok(resp) => parse_multistatus(BufReader::new(resp.into_reader().take(MAX_LISTING_BYTES))).map(Ok),
             Resp::Status(code) => Ok(Err(code)),
         }
     }
