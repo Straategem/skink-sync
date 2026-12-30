@@ -112,7 +112,7 @@ async function call(cmd, args) {
 function render() {
   if (!snap) return;
   renderNav();
-  renderLicence();
+  renderTopbar();
   if (view === "jobs") renderJobs();
   if (view === "activity") renderActivity();
 }
@@ -405,7 +405,7 @@ function renderSettings() {
     </div>
     <div class="scard wide">
       <div class="scard-head"><i class="i-green">${ICON.shield}</i><h3>Privacy &amp; security</h3></div>
-      <div class="muted">Your files and logins stay on your computer. Skink Sync has <b>no analytics and no tracking</b>, and never sends your file names or contents anywhere. The only things it contacts are the servers and cloud services you set up, and a licence check about once a day.</div>
+      <div class="muted">Your files and logins stay on your computer. Skink Sync has <b>no analytics and no tracking</b>, and never sends your file names or contents anywhere. The only things it contacts are the servers and cloud services you set up. It's open source, so you can check.</div>
       <ul class="priv-list">
         <li>${ICON.lock} Connection passwords, keys and sign-ins are kept only in the <b>system keychain</b> (Windows Credential Manager / macOS Keychain / Linux Secret Service) — never in Skink Sync's own files.</li>
         <li>${ICON.check} Copies are checked with BLAKE3; nothing about your files leaves this computer to do it.</li>
@@ -773,8 +773,7 @@ function editConnection(existing, onSaved, kind = "") {
     if (x === "oauth-cancel") return call("cancel_cloud_sign_in");
     if (x === "request-provider") {
       const prov = e.target.closest("[data-prov]")?.dataset.prov || "";
-      openLink(mailto("Skink Sync — cloud provider request",
-        `I'd like Skink Sync to support this cloud provider:\n\n${prov || "(which provider?)"}\n\nMy account there (optional):\n\n—\n${sysInfo()}`));
+      openLink(issueUrl("feature_request.yml", `[Provider] ${prov || ""}`.trim()));
       return;
     }
     const btn = e.target.closest("button");
@@ -874,8 +873,8 @@ function confirmForgetLogins() {
 
 function confirmEraseData() {
   modal("Erase all Skink Sync data?",
-    `<p>This removes <b>everything Skink Sync keeps on this computer</b>: all connection logins, every job and setting, and your licence.</p>
-     <p>Your actual files and any kept versions beside them are <b>not touched</b>. Skink Sync will close and start fresh, as if newly installed — you'll need to activate your licence again.</p>
+    `<p>This removes <b>everything Skink Sync keeps on this computer</b>: all connection logins, every job and setting, and the activity history.</p>
+     <p>Your actual files and any kept versions beside them are <b>not touched</b>. Skink Sync will close and start fresh, as if newly installed.</p>
      <label class="erase-confirm"><input type="checkbox" id="erase-ack" /> I understand this can't be undone.</label>`,
     `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-danger" data-x="ok" disabled>${ICON.trash} Erase everything</button>`, true);
   const okBtn = () => $('[data-x="ok"]', $("#modal-foot"));
@@ -1009,8 +1008,7 @@ function wireLocations(B, onPicked) {
     if (go) return openBrowser(box, rb.dataset.conn, go.dataset.rbPath);
     const r = e.target.closest("[data-rb]")?.dataset.rb;
     if (r === "close") { rb.hidden = true; rb.innerHTML = ""; }
-    if (r === "request") return openLink(mailto("Skink Sync — cloud provider request",
-      `I'd like Skink Sync to support this cloud provider:\n\n(which provider?)\n\nMy account there (optional):\n\n—\n${sysInfo()}`));
+    if (r === "request") return openLink(issueUrl("feature_request.yml", "[Provider] "));
     if (r === "services") return openServices(box);
     if (r === "use") {
       input.value = remoteLoc(rb.dataset.conn, rb.dataset.path);
@@ -1441,26 +1439,29 @@ function showProblems(job) {
 }
 
 // ---------------------------------------------------------------------------
-// Licence: top-bar pills, activation gate, licence manager
+// Top bar: version, and links to the open-source project (bugs, help, beta feedback)
 // ---------------------------------------------------------------------------
-const GEM = '<span class="gem">◆</span>';
-let gateError = "";
-let gateBusy = false;
+const REPO = "https://github.com/Straategem/skink-sync";
 
 function versionLabel() {
   const v = String(snap.version || "").split(/[ .]/);
-  return `v${v[0] || "1"}.${v[1] || "0"} BETA`;
+  return `v${v[0] || "0"}.${v[1] || "5"} BETA`;
+}
+
+function osName() {
+  const ua = navigator.userAgent;
+  return /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Other";
 }
 
 function sysInfo() {
-  const ua = navigator.userAgent;
-  const os = /Windows/.test(ua) ? "Windows" : /Mac/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "Unknown OS";
-  return `Skink Sync ${snap.version} · ${os}`;
+  return `Skink Sync ${snap.version} · ${osName()}`;
 }
 
-function mailto(subject, body) {
-  const to = (snap.licence && snap.licence.support_email) || "";
-  return `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+/** A new GitHub issue from one of the repo's issue forms, with version and OS filled in. */
+function issueUrl(template, title = "", extra = {}) {
+  const q = new URLSearchParams({ template, version: String(snap.version || ""), os: osName(), ...extra });
+  if (title) q.set("title", title);
+  return `${REPO}/issues/new?${q}`;
 }
 
 function openLink(url) {
@@ -1468,144 +1469,13 @@ function openLink(url) {
   window.open(url, "_blank");
 }
 
-function renderLicence() {
-  const l = snap.licence || { state: "none", licensed: false };
+function renderTopbar() {
   $("#app-ver").textContent = versionLabel();
-  const b = $("#btn-licence");
-  b.className = "upill lic" + (l.state === "offline" ? " warn" : l.licensed ? "" : " off");
-  b.innerHTML = l.licensed ? `${GEM} Licenced` : `${GEM} Get free licence`;
-  b.title = l.licensed ? (l.state === "offline" ? l.message : "Licence active — manage") : "Activate Skink Sync";
-  renderGate(l);
 }
 
-function renderGate(l) {
-  const g = $("#gate");
-  if (l.licensed) {
-    g.hidden = true;
-    return;
-  }
-  // Don't wipe what the user is typing on every background refresh.
-  const typed = $("#gate-key") ? $("#gate-key").value : "";
-  const wasOpen = !g.hidden;
-  g.hidden = false;
-  const alert =
-    gateError ? `<div class="gate-alert err">${esc(gateError)}</div>`
-    : l.state === "none" ? ""
-    : `<div class="gate-alert ${l.state === "invalid" ? "err" : ""}">${esc(l.message)}</div>`;
-  const recheck = l.state === "offline_expired"
-    ? `<button class="btn btn-dark" data-g="check">${ICON.sync} Check now</button>` : "";
-  g.innerHTML = `
-    <div class="shape s-purple" style="right:0;top:80px;width:150px;height:300px;border-radius:150px 0 0 0"></div>
-    <div class="shape s-yellow" style="left:6%;bottom:0;width:180px;height:90px;border-radius:180px 180px 0 0"></div>
-    <div class="shape s-blue" style="right:12%;bottom:0;width:130px;height:130px;border-radius:130px 0 0 0"></div>
-    <div class="gate-card">
-      <img class="logo" src="brand.png" alt="Skink Sync" />
-      <h1>Activate Skink Sync</h1>
-      <p>Skink Sync is free — you just need a licence. It takes about a minute.</p>
-      ${alert}
-      <div class="gate-step">
-        <div class="n">1</div>
-        <div class="body"><b>Get your free licence</b>
-          <div class="hint">Enter your name and email on the secure sign-up page. Your licence key is shown there and emailed to you.</div>
-          <button class="btn btn-primary" data-g="signup">Sign up — it's free ${ICON.one}</button></div>
-      </div>
-      <div class="gate-step">
-        <div class="n">2</div>
-        <div class="body"><b>Paste your licence key</b>
-          <div class="row" style="margin-top:8px">
-            <input class="input key-input" id="gate-key" placeholder="Your licence key" autocomplete="off" spellcheck="false" value="${esc(typed)}" />
-            <button class="btn btn-dark" data-g="activate" ${gateBusy ? "disabled" : ""}>${gateBusy ? "Activating…" : "Activate"}</button>
-          </div>
-          ${recheck ? `<div class="row" style="margin-top:10px">${recheck}</div>` : ""}</div>
-      </div>
-      <div class="gate-foot"><span>${esc(sysInfo())}</span><button data-g="support">Need help?</button></div>
-    </div>`;
-  if (!wasOpen) setTimeout(() => $("#gate-key") && $("#gate-key").focus(), 50);
-}
-
-async function activateKey() {
-  const key = ($("#gate-key").value || "").trim();
-  if (!key) { gateError = "Paste the licence key from your email first."; return renderGate(snap.licence); }
-  gateBusy = true; gateError = ""; renderGate(snap.licence);
-  try {
-    snap.licence = await api.invoke("licence_activate", { key });
-    toast("Licence activated — syncing is on");
-  } catch (e) {
-    gateError = String(e);
-  } finally {
-    gateBusy = false;
-    renderLicence();
-  }
-}
-
-$("#gate").addEventListener("click", async (e) => {
-  const a = e.target.closest("[data-g]")?.dataset.g;
-  if (a === "signup") openLink(snap.licence.checkout_url);
-  if (a === "activate") activateKey();
-  if (a === "support") openLink(mailto("Skink Sync licence help", `\n\n—\n${sysInfo()}`));
-  if (a === "check") {
-    gateError = "";
-    snap.licence = await call("licence_check").catch(() => snap.licence);
-    renderLicence();
-  }
-});
-$("#gate").addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.id === "gate-key") activateKey(); });
-
-$("#btn-bug").addEventListener("click", () =>
-  openLink(mailto("Skink Sync bug report", `What happened:\n\n\nWhat I expected:\n\n\nSteps to reproduce:\n1.\n2.\n\n—\n${sysInfo()}`)));
-$("#btn-support").addEventListener("click", () => openLink(mailto("Skink Sync support", `\n\n—\n${sysInfo()}`)));
-$("#btn-licence").addEventListener("click", () => (snap.licence && snap.licence.licensed ? showLicence() : renderGate(snap.licence)));
-
-function fmtDate(ms) {
-  return ms ? new Date(ms).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
-}
-
-function showLicence() {
-  const l = snap.licence;
-  const cls = l.state === "offline" ? "warn" : "";
-  const title = l.state === "offline" ? "Licenced — offline" : "Licence active";
-  modal("Licence", `
-    <div class="lic-status"><div class="big ${cls}">${ICON.shield}</div>
-      <div><b>${title}</b><span class="muted">${esc(l.state === "offline" ? l.message : "Skink Sync is free for you to use. Thank you for signing up!")}</span></div></div>
-    <div class="kv">
-      <span>Licence key</span><b>${esc(l.key_hint)}</b>
-      <span>This computer</span><b>${esc(l.device)}</b>
-      <span>Activated</span><b>${fmtDate(l.activated_at)}</b>
-      <span>Last checked</span><b>${fmtDate(l.last_validated)}</b>
-      <span>Expires</span><b>${l.expires_at ? fmtDate(Date.parse(l.expires_at)) : "Never"}</b>
-      ${l.grace_until ? `<span>Works offline until</span><b>${fmtDate(l.grace_until)}</b>` : ""}
-    </div>
-    <div class="hint">Moving to a new computer? Deactivate here first to free this computer's activation.</div>`,
-    `<button class="btn btn-ghost" data-l="deactivate">Deactivate this computer</button>
-     <button class="btn" data-l="check">${ICON.sync} Check now</button>
-     <button class="btn btn-primary" data-l="close">Done</button>`, true);
-  $("#modal-foot").onclick = async (e) => {
-    const a = e.target.closest("[data-l]")?.dataset.l;
-    if (a === "close") closeModal();
-    if (a === "check") {
-      snap.licence = await call("licence_check");
-      renderLicence();
-      if (snap.licence.licensed) showLicence(); else closeModal();
-      toast(snap.licence.state === "active" ? "Licence checked — all good" : snap.licence.message, !snap.licence.licensed);
-    }
-    if (a === "deactivate") confirmDeactivate();
-  };
-}
-
-function confirmDeactivate() {
-  modal("Deactivate this computer?", `<p>Syncing on this computer <b>stops</b> until a licence is activated again. Your files and jobs are not changed, and you can reuse the same key here or on another computer.</p>`,
-    `<button class="btn" data-x="cancel">Cancel</button><button class="btn btn-primary" data-x="ok">Deactivate</button>`, true);
-  $("#modal-foot").onclick = async (e) => {
-    const x = e.target.closest("[data-x]")?.dataset.x;
-    if (x === "cancel") return showLicence();
-    if (x === "ok") {
-      snap.licence = await call("licence_deactivate");
-      closeModal();
-      renderLicence();
-      toast("This computer was deactivated");
-    }
-  };
-}
+$("#btn-bug").addEventListener("click", () => openLink(issueUrl("bug_report.yml", "[Bug] ")));
+$("#btn-support").addEventListener("click", () => openLink(`${REPO}/discussions`));
+$("#btn-feedback").addEventListener("click", () => openLink(issueUrl("beta_feedback.yml", "[Beta feedback] ")));
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -1635,8 +1505,7 @@ function demoBackend() {
     settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, notifications: true, tray_grayscale: false },
     running: "b",
     rate: 3_400_000,
-    version: "1.0.0",
-    licence: { state: "none", licensed: false, message: "Activate your free licence to start syncing.", checkout_url: "https://www.creem.io", support_email: "support@example.com", device: "Demo PC (Windows)" },
+    version: "0.5.0",
     connections: [
       { id: "nas", name: "Home NAS", kind: "sftp", host: "nas.local", port: 22, username: "kim", options: {} },
       { id: "b2", name: "Backblaze backups", kind: "s3", host: "https://s3.eu-central-003.backblazeb2.com", port: 0, username: "0031a…", options: { bucket: "kim-backups", region: "eu-central-003" } },
@@ -1648,28 +1517,20 @@ function demoBackend() {
       { time: now - 7_200_000, job: "", kind: "info", message: "Skink Sync started" },
     ],
     jobs: [
-      { ...structuredClone(DEFAULT_JOB), id: "a", name: "Documents Backup", left: "C:\\Users\\Kim\\Documents", right: "D:\\Cloud\\Backups\\Documents", mode: "backup",
+      { ...structuredClone(DEFAULT_JOB), id: "a", name: "Documents Backup", left: "C:\\Users\\Alex\\Documents", right: "D:\\Cloud\\Backups\\Documents", mode: "backup",
         status: { state: "idle", watching: true, conflicts: 0, last_run: now - 240_000, next_run: now + 240_000, retry_at: now + 240_000, retries: 2, last_report: { files: 4812, errors: [
           "Clients/2026/Site scans/scan_cloud_0.e57: online-only: stored in the cloud, not on this computer",
           "Accounts/Ledger 2026.xlsx: The process cannot access the file because it is being used by another process. (os error 32)",
         ] } } },
-      { ...structuredClone(DEFAULT_JOB), id: "b", name: "Photography", left: "C:\\Users\\Kim\\Pictures", right: "remote://nas/photos", mode: "two_way",
+      { ...structuredClone(DEFAULT_JOB), id: "b", name: "Photography", left: "C:\\Users\\Alex\\Pictures", right: "remote://nas/photos", mode: "two_way",
         status: { state: "running", watching: true, conflicts: 0, last_run: now - 3_600_000, progress: { phase: "Synchronising", done: 9, total: 24, bytes_done: 140e6, bytes_total: 380e6, current: "2026/December/IMG_4821.CR3" } } },
-      { ...structuredClone(DEFAULT_JOB), id: "c", name: "Client Projects", left: "C:\\Projects", right: "C:\\Users\\Kim\\OneDrive\\Projects", mode: "two_way", conflict: "ask",
+      { ...structuredClone(DEFAULT_JOB), id: "c", name: "Client Projects", left: "C:\\Projects", right: "C:\\Users\\Alex\\OneDrive\\Projects", mode: "two_way", conflict: "ask",
         status: { state: "idle", watching: true, conflicts: 1, last_run: now - 3_600_000, next_run: now + 1_200_000, last_report: { files: 1290, errors: [] } } },
     ],
   };
   const emit = () => listeners.forEach((f) => f(structuredClone(state)));
   const handlers = {
     get_snapshot: () => structuredClone(state),
-    licence_activate: ({ key }) => {
-      if (key.length < 8) throw "That doesn't look like a licence key — paste the full key from your email.";
-      state.licence = { ...state.licence, state: "active", licensed: true, message: "", key_hint: key.slice(0, 4) + "••••" + key.slice(-4), activated_at: Date.now(), last_validated: Date.now(), expires_at: null };
-      emit();
-      return structuredClone(state.licence);
-    },
-    licence_check: () => structuredClone(state.licence),
-    licence_deactivate: () => { state.licence = { ...state.licence, state: "none", licensed: false, message: "Activate your free licence to start syncing." }; emit(); return structuredClone(state.licence); },
     open_link: () => {},
     run_all: () => {},
     run_job: () => {},
@@ -1686,7 +1547,7 @@ function demoBackend() {
       emit();
     },
     delete_job: ({ id }) => { state.jobs = state.jobs.filter((x) => x.id !== id); emit(); },
-    pick_folder: () => "C:\\Users\\Kim\\Music",
+    pick_folder: () => "C:\\Users\\Alex\\Music",
     open_folder: () => {},
     cancel_preview: () => null,
     preview_job: ({ job }) => new Promise((res) => setTimeout(() => res(job.id === "j3" ? { files: 812, to_right: 0, to_left: 0, bytes: 0, delete_left: 0, delete_right: 0, renames: 0, conflicts: 0, items: [], more: 0 } : {

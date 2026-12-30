@@ -1,7 +1,9 @@
 [package]
 name = "skink-sync"
-version = "1.0.0"
+version = "0.5.0"
 description = "Skink Sync - lightweight background file synchronisation and backup"
+license = "MIT"
+repository = "https://github.com/Straategem/skink-sync"
 edition = "2021"
 rust-version = "1.77"
 

@@ -84,7 +84,6 @@ pub struct Snapshot {
     pub running: Option<String>,
     pub activity: Vec<Activity>,
     pub version: String,
-    pub licence: crate::licence::LicenceView,
     /// Saved remote services (no secrets).
     pub connections: Vec<Connection>,
     /// Progress of a Preview (dry run) being worked out, if one is.
@@ -117,9 +116,6 @@ pub struct Service {
     changed: AtomicBool,
     rate: AtomicU64,
     emitter: Mutex<Option<Emitter>>,
-    /// Syncing only runs while this is true (an active, checked licence).
-    licensed: AtomicBool,
-    licence: Mutex<crate::licence::LicenceView>,
     /// The scheduler thread, woken from its idle sleep when a watched folder changes so a change
     /// is never left waiting. Lets the ticker sleep for seconds while idle instead of spinning.
     ticker: Mutex<Option<std::thread::Thread>>,
@@ -143,6 +139,8 @@ impl Service {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // Builds before 0.5 needed a licence and kept its key in licence.json; it is no longer used.
+        let _ = fs::remove_file(config_dir.join("licence.json"));
         let state_dir = config_dir.join("state");
         let activity_path = config_dir.join("activity.json");
         let activity: VecDeque<Activity> = fs::read(&activity_path)
@@ -170,8 +168,6 @@ impl Service {
             changed: AtomicBool::new(true),
             rate: AtomicU64::new(0),
             emitter: Mutex::default(),
-            licensed: AtomicBool::new(false),
-            licence: Mutex::default(),
             ticker: Mutex::default(),
             preview_progress: Mutex::default(),
             preview_cancel: AtomicBool::new(false),
@@ -352,20 +348,6 @@ impl Service {
         }
         self.touch();
         Ok(())
-    }
-
-    /// Applies the licence state. Without a licence nothing is synchronised and a running job stops.
-    pub fn set_licence(&self, v: crate::licence::LicenceView) {
-        let was = self.licensed.swap(v.licensed, Ordering::SeqCst);
-        if was && !v.licensed {
-            self.cancel.store(true, Ordering::Relaxed);
-            self.log("", "warn", format!("Syncing stopped: {}", v.message));
-        } else if !was && v.licensed {
-            self.log("", "ok", "Licence active — syncing enabled");
-            self.cv.notify_all();
-        }
-        *self.licence.lock().unwrap() = v;
-        self.touch();
     }
 
     pub fn save_settings(&self, mut s: Settings) -> Result<(), String> {
@@ -738,7 +720,7 @@ impl Service {
     }
 
     /// Erase everything Skink Sync has stored on this computer: all connection logins (keychain),
-    /// the configuration (jobs, connections, settings), the licence, per-job sync state and the kept
+    /// the configuration (jobs, connections, settings), the activity history, per-job sync state and the kept
     /// version history (all Skink Sync's own data in the hidden data folder). The user's actual files
     /// are left untouched. The caller should quit the app straight after so it restarts clean.
     pub fn erase_all_data(self: &Arc<Self>) -> Result<(), String> {
@@ -750,9 +732,6 @@ impl Service {
         let _ = fs::remove_file(&self.config_path);
         let _ = fs::remove_file(&self.activity_path);
         self.activity.lock().unwrap().clear();
-        if let Some(dir) = self.config_path.parent() {
-            let _ = fs::remove_file(dir.join("licence.json"));
-        }
         let _ = fs::remove_dir_all(&self.state_dir);
         let _ = fs::remove_dir_all(&self.versions_dir);
         Ok(())
@@ -892,7 +871,6 @@ impl Service {
             running: self.running.lock().unwrap().clone(),
             activity: self.activity.lock().unwrap().iter().take(150).cloned().collect(),
             version: env!("CARGO_PKG_VERSION").into(),
-            licence: self.licence.lock().unwrap().clone(),
             connections: c.connections,
             preview: self.preview_progress.lock().unwrap().clone(),
         }
@@ -1026,12 +1004,12 @@ fn worker(me: Weak<Service>) {
         let id = {
             let mut q = svc.queue.lock().unwrap();
             loop {
-                if !svc.settings().paused && svc.licensed.load(Ordering::SeqCst) {
+                if !svc.settings().paused {
                     if let Some(id) = q.pop_front() {
                         break Some(id);
                     }
                 }
-                // New work (enqueue), resume (set_paused) and licensing (set_licence) all notify the
+                // New work (enqueue) and resume (set_paused) notify the
                 // condvar, so this timeout is only a backstop — keep it long so an idle worker is
                 // practically asleep.
                 let (g, t) = svc.cv.wait_timeout(q, Duration::from_secs(30)).unwrap();

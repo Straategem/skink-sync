@@ -1,0 +1,43 @@
+name: 🧪 Beta feedback
+description: You tried Skink Sync. Tell us how it went, good or bad.
+labels: ["beta feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for beta testing! Short answers are perfect. Anything you skip is fine.
+  - type: dropdown
+    id: overall
+    attributes:
+      label: Overall, how did it go?
+      options: ["😍 Great, I'd keep using it", "🙂 Good, with some rough edges", "😐 Mixed", "🙁 It didn't work for me"]
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: What did you sync?
+      description: Roughly how many files, how big, and between what (local folder, NAS, external drive, SFTP, WebDAV, S3, e-mail…)?
+      placeholder: "~20,000 photos, 300 GB, laptop → NAS over SMB, Two-way"
+  - type: textarea
+    id: good
+    attributes:
+      label: What worked well?
+  - type: textarea
+    id: bad
+    attributes:
+      label: What was confusing, slow or broken?
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would make you use it every day?
+  - type: input
+    id: version
+    attributes:
+      label: Skink Sync version
+      placeholder: "0.5.0"
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04"

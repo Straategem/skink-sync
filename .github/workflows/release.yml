@@ -44,11 +44,6 @@ jobs:
 
       - run: npm ci || npm install
 
-      # ui-dist/ is gitignored (generated); the Tauri context macro needs it to exist before the
-      # engine tests compile the binary. tauri-action regenerates the obfuscated copy afterwards.
-      - name: Generate ui-dist
-        run: node scripts/build-ui.mjs --raw
-
       - name: Engine tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -65,9 +60,11 @@ jobs:
           # e.g. Azure Trusted Signing) once a certificate exists — it needs no env here.
           # See TESTING.md → "Code signing".
         with:
-          # Every run attaches the installers to a draft release (drafts are private;
-          # artifact storage is not used). Tag pushes reuse their tag name.
+          # Pushing a tag (e.g. v0.5.0) publishes a public beta pre-release with the installers.
+          # Manual runs (workflow_dispatch) only make a draft, to check a build without announcing it.
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
-          releaseName: "Skink Sync v__VERSION__ BETA"
-          releaseDraft: true
+          releaseName: "Skink Sync v__VERSION__ beta"
+          releaseBody: "Open-source beta. Installers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper will warn the first time - see the README for how to open it. Please report anything odd: https://github.com/Straategem/skink-sync/issues"
+          releaseDraft: ${{ github.ref_type != 'tag' }}
+          prerelease: true
           args: ${{ matrix.args }}

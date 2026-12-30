@@ -1,20 +1,21 @@
 {
   "name": "skink-sync",
   "private": true,
-  "version": "1.0.0",
-  "description": "Skink Sync - lightweight background file synchronisation",
+  "version": "0.5.0",
+  "description": "Skink Sync - open-source, lightweight background file synchronisation",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
     "icons": "tauri icon assets/icon-source.png -o src-tauri/icons",
-    "test": "cargo test --manifest-path src-tauri/Cargo.toml",
-    "build:ui": "node scripts/build-ui.mjs"
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
-    "javascript-obfuscator": "^4.1.1",
-    "clean-css": "^5.3.3",
-    "html-minifier-terser": "^7.2.0"
+    "@tauri-apps/cli": "^2"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Straategem/skink-sync"
   }
 }

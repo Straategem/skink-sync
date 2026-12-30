@@ -1,0 +1,30 @@
+name: 💡 Feature or storage request
+description: Suggest an improvement, or a cloud service / server type Skink Sync should support.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: For a storage service, which one, and how do you use it today?
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why does it matter to you?
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Can you help?
+      options:
+        - label: I could test it with my own account or server
+        - label: I'd like to try building it
+  - type: input
+    id: version
+    attributes:
+      label: Skink Sync version
+  - type: input
+    id: os
+    attributes:
+      label: Operating system

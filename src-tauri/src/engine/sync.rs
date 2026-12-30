@@ -701,6 +701,7 @@ pub struct Preview {
 }
 
 impl Preview {
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.to_right + self.to_left + self.delete_left + self.delete_right + self.renames + self.conflicts == 0
     }

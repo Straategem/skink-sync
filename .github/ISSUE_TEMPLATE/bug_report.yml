@@ -1,0 +1,53 @@
+name: 🐞 Bug report
+description: Something didn't work the way it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this! Please **don't paste passwords, keys or private file names**.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Create a Two-way job between …
+        2. Rename a file …
+        3. …
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Job mode
+      options: ["Two-way sync", "Backup", "Mirror", "Not job-related"]
+  - type: input
+    id: locations
+    attributes:
+      label: What kind of locations?
+      placeholder: "e.g. local folder → NAS share, OneDrive folder → SFTP, USB drive → S3"
+  - type: input
+    id: version
+    attributes:
+      label: Skink Sync version
+      placeholder: "0.5.0"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: textarea
+    id: activity
+    attributes:
+      label: Activity log or error message
+      description: Copy the relevant lines from the Activity tab, or the problem shown on the job card.
+      render: text

@@ -2,7 +2,6 @@ node_modules/
 src-tauri/target/
 src-tauri/gen/
 dist/
-ui-dist/
 
 # Synology Drive sync artefacts
 @eaDir/
@@ -14,7 +13,6 @@ ui-dist/
 Thumbs.db
 desktop.ini
 .DS_Store
-licence-proxy/dev-licences.json
 
 # Claude Code local files (worktrees, settings)
 .claude/

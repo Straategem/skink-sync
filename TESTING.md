@@ -4,9 +4,9 @@ Three layers, cheapest first. Run all three on every system before a release.
 
 | Layer | What it proves | Time | Where |
 | --- | --- | --- | --- |
-| 1. Unit tests | Sync logic, licence logic, keychain, stores | ~5 s | `cargo test --release` |
+| 1. Unit tests | Sync logic, preview, retries, keychain, stores | ~5 s | `cargo test --release` |
 | 2. End-to-end suite | The real engine on real disks with realistic data | 5–15 min | `cargo test --release e2e -- --ignored` |
-| 3. Manual checklist | The app itself: window, tray, watcher, settings, licence | ~45 min | By hand, below |
+| 3. Manual checklist | The app itself: window, tray, watcher, settings, links | ~45 min | By hand, below |
 
 Always use throwaway folders. Never point a new build at real files first.
 
@@ -56,16 +56,11 @@ The **E2E tests** workflow (`.github/workflows/e2e.yml`) runs the unit tests and
 
 ## 3. Manual checklist (every system)
 
-Set up with the fake licence server (`node licence-proxy/dev-server.mjs`) and start the app with `SKINK_LICENCE_API=http://127.0.0.1:8787`. Use any key of 8+ characters.
-
 Make two empty folders, `A` and `B`.
 
-**Licence**
-- [ ] Without a licence, syncing is blocked and the activation screen shows.
-- [ ] A key activates; the purple bar shows **Licenced**.
-- [ ] `TEST-REVOKED` is refused; `TEST-LIMIT` says too many computers.
-- [ ] `/revoke?key=…` then **Check now** blocks syncing; `/restore?key=…` unblocks.
-- [ ] `/offline?on=1` then **Check now** keeps syncing and shows "Licenced (offline)".
+**Top bar**
+- [ ] The app opens straight to Jobs (no sign-up or licence screen) and syncs.
+- [ ] **Report Bug** and **Beta feedback** open the GitHub issue form with version and OS filled in; **Support** opens Discussions.
 
 **Syncing**
 - [ ] Two-way: add, edit, delete a file in A, then in B. The other side matches within ~3 s.
@@ -73,6 +68,8 @@ Make two empty folders, `A` and `B`.
 - [ ] Edit the same file on both sides before it syncs. A conflict appears; nothing is lost.
 - [ ] Backup job: delete in A, file stays in B. Mirror job: a stray file in B is removed.
 - [ ] Restore an old version from the job's ⋯ menu.
+- [ ] **Preview next sync** lists the right copies/deletions and changes nothing; closing it mid-scan stops the scan.
+- [ ] Open a file in A in Excel (locks it), sync: the card shows the problem and “retrying automatically in 1 min”; close Excel and it syncs on the retry.
 - [ ] **Versions are hidden:** after a replace/delete with versioning on, **no `.skink-versions`
       folder appears in A or B** — versions live in the app's data folder. Deleting the job removes them.
 - [ ] **Upgrade migration:** if the folder had a `.skink-versions` from an older build, it is moved
