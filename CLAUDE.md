@@ -192,7 +192,7 @@ lightness and control over bandwidth.
 - **Report Bug / Beta feedback** open the matching GitHub issue form with version and OS pre-filled;
   **Support** opens GitHub Discussions (the website links the same page), not the Straategem site. Cloud-provider requests open the feature form.
 - **Credit:** "Made with ♥ by Straategem" appears in the app (footer under the main view, linking to
-  github.com/Straategem, skinksync.app and the repo), on the website and at the end of the README.
+  www.straategem.com, skinksync.app and the repo), on the website (also to www.straategem.com) and at the end of the README.
 - **Website:** a single static page (no build step) in its own **private** repo
   `Straategem/skinksync-site`, served by Cloudflare Workers static assets (worker `skinksync-site`,
   `npx wrangler deploy`), live at **https://skinksync.app** (www redirects to it, http → https,
@@ -234,7 +234,7 @@ lightness and control over bandwidth.
   (`util::unsafe_rel`, checked in `scan`; `abs` can never leave the root); a sync deleting more
   than half of the synced files (at least 50) stops unless the job's one-off `allow_mass_delete` is
   set; IMAP messages and WebDAV/S3 listing replies are capped at 256 MB; UI commands only accept
-  existing job ids, job folders (`open_folder`) and https links to github.com and
+  existing job ids, job folders (`open_folder`) and https links to github.com, www.straategem.com and
   skinksync.app (`open_link`). See SECURITY.md. CI (`ci.yml`) runs tests + `cargo audit`
   (policy: `src-tauri/.cargo/audit.toml`) + `npm audit` on every PR; actions are pinned by SHA;
   releases get SHA256SUMS + build-provenance attestations; main and `v*` tags are protected.

@@ -264,7 +264,7 @@ fn open_folder(s: State<AppState>, path: String) -> R<()> {
 
 /// The sites the app links to. Anything else is refused, so even a compromised page could not
 /// make the app open an arbitrary address or protocol.
-const LINK_HOSTS: &[&str] = &["github.com", "skinksync.app"];
+const LINK_HOSTS: &[&str] = &["github.com", "skinksync.app", "www.straategem.com"];
 
 /// Opens a web page in the browser: https only, on an allow-listed host, plain characters only.
 #[tauri::command]
