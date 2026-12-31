@@ -618,3 +618,13 @@ input[type=range] { width: 100%; accent-color: var(--purple); height: 26px; curs
 .made-by a:hover { border-color: var(--purple); color: var(--purple); }
 .made-by .heart { color: var(--red); font-size: 14px; }
 .made-by .dot { margin: 0 6px; opacity: .6; }
+
+/* Donation ask */
+.modal-foot .spacer { flex: 1; }
+.made-by a.made-donate { color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.nudge { text-align: center; padding: 6px 8px 2px; }
+.nudge p { line-height: 1.6; margin: 0 0 10px; }
+.nudge-heart { width: 64px; height: 64px; margin: 0 auto 14px; border-radius: 50%; background: var(--red); color: #fff; font-size: 30px; display: grid; place-items: center; box-shadow: 3px 3px 0 var(--ink); animation: nudgebeat 1.6s ease-in-out infinite; }
+.nudge-fine { color: var(--muted); font-size: 12.5px; }
+@keyframes nudgebeat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.1); } 30% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .nudge-heart { animation: none; } }

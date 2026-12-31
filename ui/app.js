@@ -1453,7 +1453,7 @@ function showProblems(job) {
 // Top bar: version, and links to the open-source project (bugs, help, beta feedback)
 // ---------------------------------------------------------------------------
 const REPO = "https://github.com/Straategem/skink-sync";
-const DONATE = "https://ko-fi.com/straategem";
+const DONATE = "https://skinksync.app/donate";
 
 function versionLabel() {
   const v = String(snap.version || "").split(/[ .]/);
@@ -1498,6 +1498,51 @@ document.querySelector(".made-by").addEventListener("click", (e) => {
 });
 
 // ---------------------------------------------------------------------------
+// A friendly, occasional donation ask. Never blocks anything, never during a problem.
+// Shown once after 14 days of use, only when at least one job has synced cleanly and the window
+// is open; "Maybe later" asks again in ~60 days, "Donate" or "Don't ask again" never asks again.
+// ---------------------------------------------------------------------------
+const NUDGE_KEY = "skink.donate";
+let nudgeChecked = false;
+function nudgeState() {
+  try { return JSON.parse(localStorage.getItem(NUDGE_KEY)) || {}; } catch { return {}; }
+}
+function saveNudge(s) { try { localStorage.setItem(NUDGE_KEY, JSON.stringify(s)); } catch {} }
+function maybeAskDonate() {
+  if (nudgeChecked) return;
+  const s = nudgeState();
+  const now = Date.now();
+  if (!s.first) { s.first = now; saveNudge(s); }
+  if (s.never || now - s.first < 14 * 86400e3 || (s.next && now < s.next)) { nudgeChecked = true; return; }
+  const jobs = snap.jobs || [];
+  const synced = jobs.some((j) => j.status && j.status.last_run && !(j.status.last_report && j.status.last_report.errors && j.status.last_report.errors.length));
+  const trouble = jobs.some((j) => j.status && (j.status.state === "error" || j.status.state === "running" || j.status.conflicts));
+  if (!synced || trouble || !$("#modal").hidden) return; // try again on a later snapshot
+  nudgeChecked = true;
+  modal("Enjoying Skink Sync?", `
+    <div class="nudge">
+      <div class="nudge-heart" aria-hidden="true">♥</div>
+      <p><b>Skink Sync is free and open source</b>, with no ads, no accounts and no paid tier. It's built in spare hours.</p>
+      <p>If it's saving you time, a small donation (even a coffee a month) keeps the updates and fixes coming.</p>
+      <p class="nudge-fine">Donating is optional and unlocks nothing: every feature is free for everyone.</p>
+    </div>`,
+    `<button class="btn btn-ghost" data-x="never">Don't ask again</button>
+     <span class="spacer"></span>
+     <button class="btn btn-ghost" data-x="later">Maybe later</button>
+     <button class="btn btn-primary" data-x="donate">♥ Buy us a coffee</button>`, true);
+  $("#modal-foot").onclick = (e) => {
+    const x = e.target.closest("[data-x]")?.dataset.x;
+    if (!x) return;
+    const st = nudgeState();
+    if (x === "donate") { st.never = true; openLink(DONATE); toast("Thank you! ♥"); }
+    if (x === "never") st.never = true;
+    if (x === "later") st.next = Date.now() + 60 * 86400e3;
+    saveNudge(st);
+    closeModal();
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 (async () => {
@@ -1506,10 +1551,12 @@ document.querySelector(".made-by").addEventListener("click", (e) => {
     : demoBackend();
   snap = await api.invoke("get_snapshot");
   render();
+  maybeAskDonate();
   api.listen("snapshot", (s) => {
     snap = s;
     render();
     renderPreviewProgress();
+    maybeAskDonate();
   });
   // Keep relative times fresh.
   setInterval(() => view === "jobs" && render(), 30000);

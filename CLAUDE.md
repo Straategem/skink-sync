@@ -197,18 +197,23 @@ lightness and control over bandwidth.
   `Straategem/skinksync-site`, served by Cloudflare Workers static assets (worker `skinksync-site`,
   `npx wrangler deploy`), live at **https://skinksync.app** (www redirects to it, http → https,
   HSTS + strict CSP in `public/_headers`). The workers.dev address is turned off.
-  Pages: `/` (home) and `/download` (download.html + download.js: pick an OS file from the
+  Pages: `/` (home), `/donate` (the support form on its own; donate.html shares download.js) and `/download` (download.html + download.js: pick an OS file from the
   GitHub release, with an optional monthly/one-off support form shown first; a "No thanks,
   just download" link is always there, because donating must never gate the download). Support
   is paid in the page via **Stripe embedded checkout**: `src/worker.js` (runs only for `/api/*`)
   creates the Checkout Session; Stripe.js loads only when someone chooses to pay; card data never
   reaches the Worker. Until the Stripe secrets are set the API returns 503 and the page falls back
-  to Ko-fi. Only `/download` has a CSP that allows Stripe. Setup steps: the site repo README.
+  to Ko-fi. Only `/download` and `/donate` have a CSP that allows Stripe. Setup steps: the site repo README.
   No tracking. Bump the release tag/file
   names in download.js and download.html on each release. Feature and "works with" icons are inline
   SVG (the service icons are copied from `ui/app.js`).
 - **Donations:** a red ♥ **Donate** pill in the top bar, the README badge/section and
-  `.github/FUNDING.yml` (GitHub Sponsor button) all point to Ko-fi: https://ko-fi.com/straategem.
+  `.github/FUNDING.yml` (GitHub Sponsor button) all point to **https://skinksync.app/donate** (Stripe
+  embedded checkout, AUD, monthly or one-off; Ko-fi https://ko-fi.com/straategem is only the fallback
+  while the Stripe keys are not set). The app also shows one friendly, dismissible "Enjoying Skink
+  Sync?" prompt after 14 days of use, only after a clean sync and never during a problem
+  (`maybeAskDonate` in app.js, state in localStorage `skink.donate`; "Maybe later" = ask again in
+  60 days). Keep it that gentle: no nagging, no repeated pop-ups, nothing gated.
   The website download page takes support in-page through Stripe (see Website above).
   Donations are optional and unlock nothing in the app.
 - **Privacy:** no telemetry or analytics of any kind; the app only contacts the servers/cloud the
@@ -229,7 +234,7 @@ lightness and control over bandwidth.
   (`util::unsafe_rel`, checked in `scan`; `abs` can never leave the root); a sync deleting more
   than half of the synced files (at least 50) stops unless the job's one-off `allow_mass_delete` is
   set; IMAP messages and WebDAV/S3 listing replies are capped at 256 MB; UI commands only accept
-  existing job ids, job folders (`open_folder`) and https links to github.com, ko-fi.com and
+  existing job ids, job folders (`open_folder`) and https links to github.com and
   skinksync.app (`open_link`). See SECURITY.md. CI (`ci.yml`) runs tests + `cargo audit`
   (policy: `src-tauri/.cargo/audit.toml`) + `npm audit` on every PR; actions are pinned by SHA;
   releases get SHA256SUMS + build-provenance attestations; main and `v*` tags are protected.
