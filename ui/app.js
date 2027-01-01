@@ -190,20 +190,28 @@ function heroArt(o) {
   // The ring tracks live sync progress while any job is running, and falls back to the
   // "jobs in sync" health figure when idle — so it moves in real time during a transfer.
   const active = jobs.filter((j) => j.status.state === "running" && j.status.progress);
-  let ringPct = o.health, ringSub = "in sync", ringTitle = "Files in sync", ringLive = false;
+  let ringPct = o.health, ringSub = "in sync", ringTitle = "Files in sync", ringLive = false, ringChecking = false;
   if (active.length) {
     let bd = 0, bt = 0, fd = 0, ft = 0, phase = "";
     for (const j of active) { const p = j.status.progress; bd += p.bytes_done || 0; bt += p.bytes_total || 0; fd += p.done || 0; ft += p.total || 0; phase = p.phase || phase; }
-    ringLive = true;
-    ringTitle = "Live sync progress";
-    if (bt > 0) { ringPct = Math.min(100, Math.round((bd / bt) * 100)); ringSub = "syncing"; }
-    else if (ft > 0) { ringPct = Math.min(100, Math.round((fd / ft) * 100)); ringSub = (phase || "working").toLowerCase(); }
-    else { ringPct = 0; ringSub = (phase || "starting").toLowerCase(); }
+    if (bt > 0 || ft > 0) {
+      // Files are actually being copied, renamed or removed: show how far along that is.
+      ringLive = true;
+      ringTitle = "Live sync progress";
+      ringPct = Math.min(100, Math.round(bt > 0 ? (bd / bt) * 100 : (fd / ft) * 100));
+      ringSub = bt > 0 ? "syncing" : (phase || "working").toLowerCase();
+    } else {
+      // Only looking (analysing / comparing): nothing has changed yet, so keep the last score
+      // (an in-sync job stays at 100%) and just say what it is doing.
+      ringChecking = true;
+      ringSub = (phase || "checking").toLowerCase();
+      ringTitle = "Files in sync \u2014 checking for changes";
+    }
   }
   return `
     <div class="hero-art">
       <div class="shape s-purple"></div><div class="shape s-yellow"></div><div class="shape s-blue"></div>
-      <div class="ring-float ${ringLive ? "live" : ringPct >= 100 ? "ok" : "bad"}" title="${esc(ringTitle)}">
+      <div class="ring-float ${ringLive ? "live" : ringPct >= 100 ? "ok" : "bad"}${ringChecking ? " checking" : ""}" title="${esc(ringTitle)}">
         <svg viewBox="0 0 84 84"><circle class="bg" cx="42" cy="42" r="38"/><circle class="fg" cx="42" cy="42" r="38" stroke-dasharray="${C}" stroke-dashoffset="${C * (1 - ringPct / 100)}"/></svg>
         <b>${ringPct}%</b><small>${esc(ringSub)}</small>
       </div>
