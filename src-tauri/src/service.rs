@@ -29,6 +29,13 @@ const OWN_ECHO: Duration = Duration::from_millis(1500);
 /// watched-folder change wakes it immediately (via `unpark`), so a long idle sleep keeps the
 /// background process practically asleep — near-zero CPU and very few timer wake-ups.
 const IDLE_TICK: Duration = Duration::from_secs(10);
+/// The window and tray are told about changes at most this often. A cloud-drive folder (OneDrive)
+/// can report thousands of changes a second, and each one wakes the scheduler; without this cap
+/// every wake-up sent a full snapshot, flooding the window until it stopped repainting (it froze
+/// on an old frame and could no longer resize), while the sync itself carried on.
+const EMIT_EVERY: Duration = Duration::from_millis(400);
+/// Rate, own-write expiry and schedules are worked out at most this often while a job runs.
+const BUSY_TICK: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Serialize, Default, Debug)]
 pub struct JobStatus {
@@ -1089,6 +1096,7 @@ fn ticker(me: Weak<Service>) {
     let mut last_total = 0u64;
     let mut last_rate_at = Instant::now();
     let mut last_sched = Instant::now() - Duration::from_secs(1);
+    let mut last_emit = Instant::now() - EMIT_EVERY;
     loop {
         let Some(svc) = me.upgrade() else { return };
 
@@ -1119,7 +1127,8 @@ fn ticker(me: Weak<Service>) {
 
         // Throughput, own-write expiry and schedules: while a job runs (for the live rate) or at
         // most once a second otherwise.
-        if running.is_some() || last_sched.elapsed() >= Duration::from_secs(1) {
+        let sched_every = if running.is_some() { BUSY_TICK } else { Duration::from_secs(1) };
+        if last_sched.elapsed() >= sched_every {
             let total = svc.throttle.total();
             let secs = last_rate_at.elapsed().as_secs_f64().max(0.001);
             let rate = ((total - last_total) as f64 / secs) as u64;
@@ -1158,18 +1167,29 @@ fn ticker(me: Weak<Service>) {
             last_sched = Instant::now();
         }
 
-        if svc.changed.swap(false, Ordering::Relaxed) {
-            svc.emit();
+        // A change waiting to be shown: send it now if the last snapshot is old enough, otherwise
+        // wake up again when it is (the flag stays set), so the window always ends up current.
+        let mut emit_due: Option<Duration> = None;
+        if svc.changed.load(Ordering::Relaxed) {
+            let since = last_emit.elapsed();
+            if since >= EMIT_EVERY {
+                svc.changed.store(false, Ordering::Relaxed);
+                svc.emit();
+                last_emit = Instant::now();
+            } else {
+                emit_due = Some(EMIT_EVERY - since);
+            }
         }
 
         // Sleep until the next thing is due. ~0.5 s while a job runs (live rate), the exact wait
         // until a pending change matures, or IDLE_TICK when there is nothing on — and the watcher
         // unparks us the instant a folder changes, so idle really is idle.
         let sleep = if svc.running.lock().unwrap().is_some() {
-            Duration::from_millis(500)
+            BUSY_TICK
         } else {
             next_due.map(|w| w.max(Duration::from_millis(50))).unwrap_or(IDLE_TICK)
         };
+        let sleep = emit_due.map_or(sleep, |d| sleep.min(d.max(Duration::from_millis(20))));
         drop(svc);
         std::thread::park_timeout(sleep);
     }
@@ -1240,6 +1260,34 @@ fn keep_offline(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_of_changes_sends_only_a_few_snapshots() {
+        // A cloud-drive folder can report thousands of changes a second; the window must still get
+        // only a handful of snapshots, and the last change must still reach it.
+        let d = tempfile::tempdir().unwrap();
+        let svc = Service::new(d.path().to_path_buf()).unwrap();
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = sent.clone();
+        svc.set_emitter(Box::new(move |_| {
+            n.fetch_add(1, Ordering::Relaxed);
+        }));
+        svc.start();
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut wakes = 0;
+        while Instant::now() < until {
+            svc.touch();
+            svc.wake_ticker();
+            wakes += 1;
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        std::thread::sleep(EMIT_EVERY * 2);
+        let got = sent.load(Ordering::Relaxed);
+        assert!(wakes > 1000, "the test really flooded it ({wakes} wake-ups)");
+        assert!(got <= 9, "{got} snapshots in ~2.8 s is too many");
+        assert!(got >= 3, "changes must still be shown ({got} snapshots)");
+        assert!(!svc.changed.load(Ordering::Relaxed), "the last change was sent too");
+    }
 
     #[test]
     fn activity_survives_a_restart_and_erase_clears_it() {

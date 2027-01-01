@@ -1552,11 +1552,19 @@ function maybeAskDonate() {
   snap = await api.invoke("get_snapshot");
   render();
   maybeAskDonate();
+  // Snapshots can arrive faster than the page can draw them: keep only the newest and draw it
+  // once per frame, so a burst never backs up the window.
+  let pending = false;
   api.listen("snapshot", (s) => {
     snap = s;
-    render();
-    renderPreviewProgress();
-    maybeAskDonate();
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      render();
+      renderPreviewProgress();
+      maybeAskDonate();
+    });
   });
   // Keep relative times fresh.
   setInterval(() => view === "jobs" && render(), 30000);
