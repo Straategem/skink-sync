@@ -171,7 +171,7 @@ pill-shaped tabs, and "offset hard shadow" hovers (`3px 3px 0 ink`). Light theme
 | `--yellow` | `#fbb00a` | backup jobs, highlights, "new" pills |
 | `--green` | `#22a565` | success, verified |
 | `--tan` | `#a8937a` | neutral tiles, disabled |
-| menu bar | purple `#5a2dde` | top bar holding tabs, Report Bug / Support / Beta feedback (yellow) / Donate (red) / version pills, New job |
+| menu bar | purple `#5a2dde` | top bar holding tabs, Report Bug / Support / Donate (red) / version pills, New job |
 
 **Type:** system UI stack — Segoe UI Variable (Windows), SF Pro (macOS), Inter/Ubuntu/Cantarell
 fallbacks. Display headings weight 800, letter-spacing about −0.04 to −0.05em. Body 14px.
@@ -211,7 +211,7 @@ lightness and control over bandwidth.
   free Creem licence key; that system (licence.rs, the Cloudflare licence proxy, the activation
   screen) was removed entirely, and a leftover `licence.json` is deleted on start. Don't
   reintroduce accounts or keys.
-- **Report Bug / Beta feedback** open the matching GitHub issue form with version and OS pre-filled;
+- **Report Bug** opens the bug issue form (beta testers use the beta-feedback form on GitHub; the app has no button for it since 2 Jan 2027) with version and OS pre-filled;
   **Support** opens GitHub Discussions (the website links the same page), not the Straategem site. Cloud-provider requests open the feature form.
 - **Credit:** "Made with ♥ by Straategem" appears in the app (footer under the main view, linking to
   www.straategem.com, skinksync.app and the repo), on the website (also to www.straategem.com) and at the end of the README.

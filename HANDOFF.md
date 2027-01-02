@@ -156,9 +156,9 @@ npm run sandbox -- --dev        # creates it, then runs the app against it (taur
   `zbus` copies are patched (5.19.3, 6.12.0): keep them at or above those versions.
 - **This working copy lives in a Synology Drive folder**, so `.gitignore` excludes Synology artefacts,
   and git may need `git -c safe.directory='*' …` on the owner's PC.
-- **Stale branches:** the local `worktree-agent-*` branches (old agent worktrees under ignored
-  `.claude/worktrees/`) are fully merged, and `origin/open-source` is an old pre-release branch. All
-  are safe to delete once the owner agrees.
+- **Branches:** `main` is the only branch and `v0.5.0` the only tag and release. Open Dependabot PRs
+  propose major-version bumps (notify 9, walkdir 3, sha2 0.11, hmac 0.13, base64 0.23, actions):
+  each needs a build and test before merging.
 - **Installers are unsigned:** SmartScreen and Gatekeeper warn on first run (task 4).
 - **Cloud providers are "coming soon"** and have the sign-in opener bug above (task 3).
 

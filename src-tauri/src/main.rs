@@ -59,8 +59,10 @@ fn open_window(app: &AppHandle, update: bool) {
         .unwrap_or((1366.0, 768.0));
     let width = (sw * 0.9).min(1320.0).max(880.0);
     let height = (sh - 110.0).min(1010.0).max(600.0);
+    let v = &app.package_info().version;
+    let title = format!("Skink Sync {}.{} BETA", v.major, v.minor);
     let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(if update { "index.html#update" } else { "index.html" }.into()))
-        .title("Skink Sync")
+        .title(&title)
         .inner_size(width, height)
         .min_inner_size(880.0, 600.0)
         .center()

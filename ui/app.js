@@ -1461,7 +1461,7 @@ function showProblems(job) {
 }
 
 // ---------------------------------------------------------------------------
-// Top bar: version, and links to the open-source project (bugs, help, beta feedback)
+// Top bar: version, and links to the open-source project (bugs, help)
 // ---------------------------------------------------------------------------
 const REPO = "https://github.com/Straategem/skink-sync";
 const DONATE = "https://skinksync.app/donate";
@@ -1494,11 +1494,11 @@ function openLink(url) {
 
 function renderTopbar() {
   $("#app-ver-text").textContent = versionLabel();
+  document.title = `Skink Sync ${versionLabel().slice(1)}`; // matches the native window title
 }
 
 $("#btn-bug").addEventListener("click", () => openLink(issueUrl("bug_report.yml", "[Bug] ")));
 $("#btn-support").addEventListener("click", () => openLink(`${REPO}/discussions`));
-$("#btn-feedback").addEventListener("click", () => openLink(issueUrl("beta_feedback.yml", "[Beta feedback] ")));
 $("#btn-donate").addEventListener("click", () => openLink(DONATE));
 $("#app-ver").addEventListener("click", () => showUpdate());
 document.addEventListener("click", (e) => {

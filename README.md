@@ -107,9 +107,8 @@ any code.
    job with folders you *also have backed up elsewhere*. It's a beta: trust it gradually.
 2. **Use it normally** for a few days: edit files, rename things, unplug a drive, put the laptop to
    sleep. Try a server connection if you have one.
-3. **Tell us how it went.** Click **Beta feedback** in the app's top bar (version and OS are filled
-   in for you), or [open a beta feedback issue](https://github.com/Straategem/skink-sync/issues/new?template=beta_feedback.yml).
-   Found something broken? Use **Report Bug** instead.
+3. **Tell us how it went:** [open a beta feedback issue](https://github.com/Straategem/skink-sync/issues/new?template=beta_feedback.yml).
+   Found something broken? Click **Report Bug** in the app's top bar (version and OS are filled in for you).
 
 We especially want to hear from people on **macOS and Linux**, people with **big folders**
 (100k+ files) or **slow network shares**, and anyone syncing to **SFTP, WebDAV or S3**.
