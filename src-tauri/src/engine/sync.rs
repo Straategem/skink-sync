@@ -1135,6 +1135,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // filetime::set_file_mtime: see store/local.rs
     fn touched_file_is_not_recopied() {
         let t = setup(SyncMode::TwoWay);
         put(&t.l, "a.txt", "same");

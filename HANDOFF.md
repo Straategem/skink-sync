@@ -145,6 +145,10 @@ npm run sandbox -- --dev        # creates it, then runs the app against it (taur
   A clear message is shown; the fix is moving to `russh` (DECISIONS R1).
 - **Timer resolution on Windows:** `sleep` under 1 ms lasts ~15 ms unless something raised the timer
   resolution, so tests must not depend on sub-millisecond sleeps (one flaky test was fixed this way).
+- **CI lints with the newest stable Rust**, which can add clippy lints or deprecations that an older
+  local toolchain doesn't show yet. If CI's clippy step fails but `npm run verify` passed, run
+  `rustup update stable` and fix the new lint (or allow it at the call site with a reason, as done
+  for `filetime::set_file_mtime`).
 - **Not rustfmt-formatted** and `dead_code` is allowed (Cargo.toml `[lints]`). Don't mass-reformat.
 - **`cargo build` prints a future-incompat warning for `imap-proto` 0.10.** Known; task 2 removes it.
 - **`cargo audit` ignores** four advisories for a never-compiled `zbus` 4.4 (via keyring's weak feature)

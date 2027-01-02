@@ -563,7 +563,7 @@ impl Service {
         let (vl, vr) = self.version_stores(id);
         let mut v = versions::list(&*vl, "left");
         v.extend(versions::list(&*vr, "right"));
-        v.sort_by(|a, b| b.stamp.cmp(&a.stamp));
+        v.sort_by_key(|x| std::cmp::Reverse(x.stamp));
         v.truncate(2000);
         Ok(v)
     }
