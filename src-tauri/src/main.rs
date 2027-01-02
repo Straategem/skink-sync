@@ -319,15 +319,22 @@ fn open_folder(s: State<AppState>, path: String) -> R<()> {
 /// make the app open an arbitrary address or protocol.
 const LINK_HOSTS: &[&str] = &["github.com", "skinksync.app", "www.straategem.com"];
 
-/// Opens a web page in the browser: https only, on an allow-listed host, plain characters only.
-#[tauri::command]
-fn open_link(url: String) -> R<()> {
+/// Whether `url` may be opened: https only, on an allow-listed host, plain characters only (no
+/// spaces, quotes or shell metacharacters, so it can be handed to the OS opener safely).
+fn check_link(url: &str) -> R<()> {
     let rest = url.strip_prefix("https://").ok_or("Only https links can be opened")?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     let plain = url.len() < 2048 && url.chars().all(|c| c.is_ascii_graphic() && !matches!(c, '"' | '\\' | '^' | '`' | '<' | '>' | '|'));
     if !plain || !LINK_HOSTS.contains(&host) {
         return Err("That link is not allowed".into());
     }
+    Ok(())
+}
+
+/// Opens a web page in the browser: https only, on an allow-listed host, plain characters only.
+#[tauri::command]
+fn open_link(url: String) -> R<()> {
+    check_link(&url)?;
     #[cfg(target_os = "windows")]
     // Explorer goes through ShellExecute, which also reaches Store-app handlers such as the new
     // Outlook (rundll32 url.dll does not).
@@ -586,4 +593,40 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_link;
+
+    #[test]
+    fn only_plain_https_links_to_our_own_sites_can_be_opened() {
+        for ok in [
+            "https://github.com/Straategem/skink-sync/issues/new?template=bug_report.yml&version=0.5.0",
+            "https://skinksync.app/donate",
+            "https://www.straategem.com/",
+            "https://github.com",
+        ] {
+            assert!(check_link(ok).is_ok(), "{ok} should be allowed");
+        }
+        for bad in [
+            "http://github.com/",                  // not https
+            "file:///C:/Windows/System32/calc.exe", // other schemes
+            "ms-settings:privacy",
+            "javascript:alert(1)",
+            "https://evil.example/",                // other hosts
+            "https://github.com.evil.example/",     // look-alike host
+            "https://github.com@evil.example/",     // user-info trick
+            "https://github.com:443@evil.example/",
+            "https://evil.example/?https://github.com/",
+            "https://github.com/a b",               // spaces
+            "https://github.com/\"&calc",          // shell metacharacters
+            "https://github.com/|calc",
+            "https://github.com/`calc`",
+            "https://GITHUB.COM/",                  // exact host match only
+        ] {
+            assert!(check_link(bad).is_err(), "{bad} should be refused");
+        }
+        assert!(check_link(&format!("https://github.com/{}", "a".repeat(3000))).is_err(), "over-long links are refused");
+    }
 }

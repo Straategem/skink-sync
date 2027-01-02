@@ -57,6 +57,41 @@ export function augment(manifest, version, info, assets) {
   return manifest;
 }
 
+const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const cmp = (a, b) => {
+  const x = a.split(/[.-]/).slice(0, 3).map(Number), y = b.split(/[.-]/).slice(0, 3).map(Number);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+};
+
+/**
+ * The contract for the latest.json that installed copies read. Returns a list of problems (empty =
+ * valid). CI refuses to publish a manifest with problems, so a broken release never reaches users.
+ */
+export function validateManifest(m, version) {
+  const bad = [];
+  if (!m || typeof m !== "object" || Array.isArray(m)) return ["the manifest must be a JSON object"];
+  if (typeof m.version !== "string" || !SEMVER.test(m.version.replace(/^v/, ""))) bad.push("version must be a semantic version like 1.2.3");
+  else if (version && m.version.replace(/^v/, "") !== version) bad.push(`version is ${m.version}, expected ${version}`);
+  const platforms = m.platforms && typeof m.platforms === "object" && !Array.isArray(m.platforms) ? Object.entries(m.platforms) : [];
+  if (!platforms.length) bad.push("platforms must list at least one platform");
+  for (const [key, p] of platforms) {
+    if (!/^(windows|darwin|linux)-(x86_64|aarch64|i686|armv7)(-[a-z]+)?$/.test(key)) bad.push(`platforms.${key}: unknown platform key`);
+    if (!p || typeof p.url !== "string" || !p.url.startsWith("https://")) bad.push(`platforms.${key}.url must be an https URL`);
+    if (!p || typeof p.signature !== "string" || p.signature.length < 40) bad.push(`platforms.${key}.signature is missing`);
+    if (p && p.size !== undefined && !(Number.isInteger(p.size) && p.size > 0)) bad.push(`platforms.${key}.size must be a positive whole number`);
+  }
+  if (m.notes !== undefined && typeof m.notes !== "string") bad.push("notes must be text");
+  if (m.skink !== undefined) {
+    const k = m.skink;
+    if (!["feature", "maintenance", "security"].includes(k.type)) bad.push("skink.type must be feature, maintenance or security");
+    if (k.min_supported && !SEMVER.test(k.min_supported)) bad.push("skink.min_supported must be a semantic version or empty");
+    else if (k.min_supported && SEMVER.test(m.version?.replace(/^v/, "") || "") && cmp(k.min_supported, m.version.replace(/^v/, "")) > 0) bad.push("skink.min_supported can't be newer than the release itself");
+    if (k.notes_url && !String(k.notes_url).startsWith("https://github.com/")) bad.push("skink.notes_url must be a github.com link");
+  }
+  return bad;
+}
+
 function main() {
   const [mode, version, latestPath, assetsPath] = process.argv.slice(2);
   const changelog = fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8");
@@ -71,7 +106,13 @@ function main() {
     const manifest = JSON.parse(fs.readFileSync(latestPath, "utf8"));
     const raw = JSON.parse(fs.readFileSync(assetsPath, "utf8"));
     const assets = Array.isArray(raw) ? raw : raw.assets || [];
-    fs.writeFileSync(latestPath, JSON.stringify(augment(manifest, version, info, assets), null, 2) + "\n");
+    const out = augment(manifest, version, info, assets);
+    const problems = validateManifest(out, version);
+    if (problems.length) {
+      console.error("latest.json is not valid, so it was not published:\n  - " + problems.join("\n  - "));
+      process.exit(1);
+    }
+    fs.writeFileSync(latestPath, JSON.stringify(out, null, 2) + "\n");
     console.log(`latest.json: ${info.type} update ${version}, ${Object.keys(manifest.platforms || {}).length} platforms`);
   } else {
     console.error("usage: updater-manifest.mjs notes <version> | manifest <version> <latest.json> <assets.json>");

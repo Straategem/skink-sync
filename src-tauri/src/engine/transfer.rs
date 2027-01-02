@@ -115,6 +115,9 @@ pub fn copy_file(src: &Path, dst: &Path, o: &Opts) -> Result<Outcome, String> {
     }
 
     if let Ok(t) = m0.modified() {
+        // filetime marks this deprecated only on toolchains newer than our MSRV (1.94), where std::fs::set_times
+        // exists; keep filetime (it sets times without needing write access) until the MSRV moves up.
+        #[allow(deprecated)]
         let _ = filetime::set_file_mtime(&work, filetime::FileTime::from_system_time(t));
     }
     #[cfg(unix)]

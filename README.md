@@ -123,13 +123,14 @@ plain HTML/CSS/JS interface with **no framework and no build step**.
 
 ```sh
 git clone https://github.com/Straategem/skink-sync && cd skink-sync
-npm install          # Tauri CLI
-npm test             # engine unit tests (cargo test)
+npm ci               # Tauri CLI
+npm run verify       # lint, tests, security audits and a release build: must pass before a PR
+npm run sandbox      # a throwaway settings folder with demo jobs and sample files
 npm run dev          # run the app
 ```
 
-You can even work on the interface without Rust: serve the `ui/` folder with any static server
-(`npx http-server ui`) and it runs in your browser against built-in demo data.
+You can even work on the interface without Rust: `npm run ui` serves `ui/` in your browser
+against built-in demo data.
 
 **Good places to start:**
 
@@ -142,9 +143,16 @@ You can even work on the interface without Rust: serve the `ui/` folder with any
 - ✉️ **OAuth sign-in for Gmail and Outlook IMAP** (today IMAP needs an app password).
 - 🔏 **Code signing** for the Windows and macOS installers.
 
-Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for the architecture, conventions and how to send a pull
-request. [`CLAUDE.md`](CLAUDE.md) is the detailed project brief: product decisions, design system
-and constraints.
+Read **[CONTRIBUTING.md](CONTRIBUTING.md)** for how to send a pull request. For the full picture:
+
+| Document | What it covers |
+| --- | --- |
+| [AGENTS.md](AGENTS.md) | Working rules for every contributor and AI coding agent. **Start here.** |
+| [HANDOFF.md](HANDOFF.md) | Current status, exact local setup, the next tasks, known gotchas |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | System diagram, folder map, data flow, security model, release pipeline |
+| [DECISIONS.md](DECISIONS.md) | Intentional technical choices and why they were made |
+| [CLAUDE.md](CLAUDE.md) | The detailed product brief: features, design system, voice |
+| [TESTING.md](TESTING.md) · [RELEASING.md](RELEASING.md) · [SECURITY.md](SECURITY.md) | Test plans · releases and auto-updates · reporting vulnerabilities |
 
 ## How it works
 

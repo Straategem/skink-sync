@@ -1,7 +1,7 @@
 name: CI
 
-# Every pull request and every push to main: unit tests, a security audit of the Rust dependencies
-# and of the npm tooling. Read-only token; nothing here can publish anything.
+# Every pull request and every push to main: lint, JS and Rust tests, a security audit of the Rust
+# dependencies and of the npm tooling. Locally, `npm run verify` runs the same checks plus a release build. Read-only token; nothing here can publish anything.
 on:
   pull_request:
   push:
@@ -25,13 +25,21 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable
+          components: clippy
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src-tauri
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Check the scripts parse
+        run: for f in ui/app.js scripts/*.mjs tests/*.mjs; do node --check "$f"; done
+      - name: Lint (clippy, warnings are errors; baseline in src-tauri/Cargo.toml [lints])
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: JavaScript tests
+        run: node --test "tests/*.test.mjs"
       - name: Unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
-      - name: Check the UI script parses
-        run: node --check ui/app.js
 
   audit:
     runs-on: ubuntu-latest

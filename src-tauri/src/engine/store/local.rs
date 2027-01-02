@@ -25,6 +25,9 @@ impl Local {
 
 fn set_mtime(p: &Path, mtime: i64) {
     let ft = filetime::FileTime::from_unix_time(mtime.div_euclid(1_000_000_000), mtime.rem_euclid(1_000_000_000) as u32);
+    // filetime marks this deprecated only on toolchains newer than our MSRV (1.94), where std::fs::set_times
+    // exists; keep filetime (it sets times without needing write access) until the MSRV moves up.
+    #[allow(deprecated)]
     let _ = filetime::set_file_mtime(p, ft);
 }
 

@@ -6,6 +6,11 @@ ignore = [
   "RUSTSEC-2026-0724",
   "RUSTSEC-2026-0740",
   "RUSTSEC-2026-0741",
+  # zbus deadlock (2 Jan 2027). The copies that ARE compiled were updated to patched versions
+  # (zbus 5.19.3 for notifications/single-instance on Linux, 6.12.0 via notify-rust); only the
+  # never-compiled zbus 4.4.0 above remains. Ignoring is per ID, so if Cargo.lock ever drops zbus 5/6
+  # below those versions this would hide it: keep them at or above the patched versions.
+  "RUSTSEC-2026-0752",
   # lexical-core 0.7 via imap 2 -> imap-proto 0.10 -> nom 5: unsound float parsing, not used for
   # anything a mail server sends us. Removed by moving to imap 3 (tracked in the roadmap).
   "RUSTSEC-2023-0086",

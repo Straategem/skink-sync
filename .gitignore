@@ -16,3 +16,20 @@ desktop.ini
 
 # Claude Code local files (worktrees, settings)
 .claude/
+
+# Secrets and local environment (never commit)
+.env
+.env.*
+!.env.example
+.dev.vars
+*.key
+*.key.pub
+*.pem
+*.p12
+*.pfx
+*.p8
+
+# Local test data and sandboxes
+.sandbox/
+*.skinkpart
+coverage/
