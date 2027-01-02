@@ -32,7 +32,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "linux-
 quick-xml = "0.43"
 hmac = "0.12"
 sha2 = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.2"
 percent-encoding = "2"
 # FTP/FTPS: TLS via rustls + ring (already used by ureq), never aws-lc.
