@@ -739,8 +739,24 @@ impl Service {
         if c.name.is_empty() {
             c.name = format!("{} {}", c.kind_label(), c.host).trim().to_string();
         }
-        if c.id.is_empty() {
-            c.id = new_id();
+        const KINDS: &[&str] = &["sftp", "ftp", "ftps", "webdav", "s3", "imap", "pop3", "gdrive", "dropbox", "onedrive"];
+        if !KINDS.contains(&c.kind.as_str()) {
+            return Err(format!("Unknown connection type \"{}\"", c.kind));
+        }
+        // The window is untrusted: ids are issued here (they name keychain entries), and an SFTP
+        // server's pinned host key only ever comes from what was recorded before, never from the
+        // caller. Changing where the connection points clears the pin so the new server is pinned
+        // afresh (trust on first use), exactly as for a new connection.
+        let existing = self.config.lock().unwrap().connections.iter().find(|x| x.id == c.id && !c.id.is_empty()).cloned();
+        c.options.remove("host_key");
+        match &existing {
+            None => c.id = new_id(),
+            Some(old) if old.kind == c.kind && old.host == c.host && old.port == c.port => {
+                if !old.opt("host_key").is_empty() {
+                    c.options.insert("host_key".into(), old.opt("host_key").to_string());
+                }
+            }
+            Some(_) => {}
         }
         if let Some(new) = secret {
             let mut cur = secrets::load(&c.id);
@@ -1372,7 +1388,10 @@ mod tests {
             svc.touch();
             svc.wake_ticker();
             wakes += 1;
-            std::thread::sleep(Duration::from_micros(200));
+            // Yield rather than sleep: on Windows a sub-millisecond sleep lasts a whole timer tick
+            // (~15 ms) unless something else raised the timer resolution, so the flood would depend on
+            // what else is running. Yielding floods reliably on every OS.
+            std::thread::yield_now();
         }
         std::thread::sleep(EMIT_EVERY * 2);
         let got = sent.load(Ordering::Relaxed);
@@ -1446,5 +1465,179 @@ impl Service {
         self.config.lock().unwrap().jobs.iter().flat_map(|j| [&j.left, &j.right]).any(|root| {
             !root.starts_with(store::REMOTE_PREFIX) && Path::new(root.as_str()).canonicalize().map_or(false, |r| p.starts_with(r))
         })
+    }
+}
+
+/// Guards on what the window (an untrusted caller) can ask the service to do.
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+    use crate::engine::config::SyncMode;
+    use crate::engine::store::Connection;
+
+    fn job(name: &str, left: &Path, right: &Path) -> Job {
+        Job { name: name.into(), left: left.to_string_lossy().into(), right: right.to_string_lossy().into(), ..Default::default() }
+    }
+
+    #[test]
+    fn jobs_are_validated_before_they_are_saved() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        let svc = Service::new(d.path().join("cfg")).unwrap();
+
+        assert!(svc.save_job(job("   ", &a, &b)).unwrap_err().contains("name"));
+        assert!(svc.save_job(job("X", &a, &d.path().join("missing"))).unwrap_err().contains("does not exist"));
+        assert!(svc.save_job(job("X", &a, &a)).unwrap_err().contains("must not be the same"));
+        assert!(svc.save_job(job("X", &a, &a.join("inner"))).is_err(), "a folder inside the other is refused");
+        let mut bad_time = job("X", &a, &b);
+        bad_time.schedule.daily_at = "25:99".into();
+        assert!(svc.save_job(bad_time).unwrap_err().contains("23:30"));
+        assert!(svc.save_job(job("X", &a, Path::new(&format!("{}gone/x", store::REMOTE_PREFIX)))).unwrap_err().contains("no longer exists"));
+
+        // Ids are issued by the service, never taken from the caller: they name files and folders.
+        let mut sneaky = job("Docs", &a, &b);
+        sneaky.id = "../../evil".into();
+        let saved = svc.save_job(sneaky).unwrap();
+        assert_ne!(saved.id, "../../evil");
+        assert!(saved.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'), "id {:?}", saved.id);
+        assert_eq!(svc.config.lock().unwrap().jobs.len(), 1);
+    }
+
+    #[test]
+    fn a_pop3_mailbox_can_only_be_the_source_of_a_one_way_job() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("mail");
+        fs::create_dir_all(&out).unwrap();
+        let svc = Service::new(d.path().join("cfg")).unwrap();
+        svc.config.lock().unwrap().connections.push(Connection { id: "p1".into(), name: "Inbox".into(), kind: "pop3".into(), ..Default::default() });
+        let pop = format!("{}p1/INBOX", store::REMOTE_PREFIX);
+
+        let mut two_way = job("Mail", Path::new(&pop), &out);
+        two_way.mode = SyncMode::TwoWay;
+        assert!(svc.save_job(two_way).unwrap_err().contains("POP3"));
+        let mut as_destination = job("Mail", &out, Path::new(&pop));
+        as_destination.mode = SyncMode::Backup;
+        assert!(svc.save_job(as_destination).unwrap_err().contains("POP3"));
+        let mut backup = job("Mail", Path::new(&pop), &out);
+        backup.mode = SyncMode::Backup;
+        assert!(svc.save_job(backup).is_ok());
+    }
+
+    #[test]
+    fn only_a_jobs_own_folders_can_be_opened() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("photos"), d.path().join("backup"));
+        let lookalike = d.path().join("photos-private"); // shares a text prefix with a job folder
+        for p in [&a, &b, &a.join("2026"), &lookalike] {
+            fs::create_dir_all(p).unwrap();
+        }
+        let svc = Service::new(d.path().join("cfg")).unwrap();
+        svc.save_job(job("Photos", &a, &b)).unwrap();
+
+        assert!(svc.is_job_folder(&a));
+        assert!(svc.is_job_folder(&b));
+        assert!(svc.is_job_folder(&a.join("2026")), "a sub-folder of a job is fine");
+        assert!(!svc.is_job_folder(&lookalike), "a folder that merely starts with the same text is refused");
+        assert!(!svc.is_job_folder(d.path()), "the parent of a job folder is refused");
+        assert!(!svc.is_job_folder(&a.join("..").join("photos-private")), "`..` can't climb out");
+        assert!(!svc.is_job_folder(&a.join("no-such-folder")));
+        let file = a.join("x.txt");
+        fs::write(&file, "x").unwrap();
+        assert!(!svc.is_job_folder(&file), "files are refused (they could be programs)");
+    }
+
+    /// Smoke test of the main user flow through the real service: load a settings file, run a
+    /// backup job on the background worker, and get every file across, checksum-verified.
+    #[test]
+    fn a_saved_job_runs_on_the_worker_and_copies_everything_verified() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::create_dir_all(a.join("notes/2027")).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("readme.txt"), "hello").unwrap();
+        fs::write(a.join("notes/2027/january.md"), "# January").unwrap();
+        fs::write(a.join("caf\u{e9} \u{2013} \u{dc}n\u{ef}c\u{f8}d\u{e9}.txt"), "unicode").unwrap();
+        fs::write(a.join("big.bin"), vec![7u8; 3 * 1024 * 1024]).unwrap();
+        fs::write(a.join("Thumbs.db"), "skipped by the filter").unwrap();
+
+        let svc = Service::new(d.path().join("cfg")).unwrap();
+        let mut j = job("Smoke", &a, &b);
+        j.mode = SyncMode::Backup;
+        j.watch = false;
+        j.filters.exclude = vec!["Thumbs.db".into()];
+        let id = svc.save_job(j).unwrap().id;
+        svc.start();
+        svc.enqueue(&id);
+
+        let until = Instant::now() + Duration::from_secs(30);
+        let report = loop {
+            let st = svc.status.lock().unwrap().get(&id).cloned().unwrap_or_default();
+            if let (Some(r), "idle") = (st.last_report.clone(), st.state.as_str()) {
+                break r;
+            }
+            assert!(Instant::now() < until, "the job didn't finish in 30 s (state {})", st.state);
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.copied, 4, "{report:?}");
+        assert_eq!(report.verified, 4, "every copy is checksum-verified");
+        assert_eq!(fs::read(b.join("notes/2027/january.md")).unwrap(), b"# January");
+        assert_eq!(fs::read(b.join("big.bin")).unwrap().len(), 3 * 1024 * 1024);
+        assert!(b.join("caf\u{e9} \u{2013} \u{dc}n\u{ef}c\u{f8}d\u{e9}.txt").exists());
+        assert!(!b.join("Thumbs.db").exists(), "filters are honoured");
+        assert!(d.path().join("cfg").join("state").read_dir().unwrap().next().is_some(), "sync state was saved");
+    }
+
+    #[test]
+    fn connections_get_backend_ids_and_the_window_cannot_replace_a_pinned_host_key() {
+        let d = tempfile::tempdir().unwrap();
+        let svc = Service::new(d.path().join("cfg")).unwrap();
+        // host "" so no real server is contacted (pinning needs a reachable server).
+        let mut c = Connection { id: "../../chosen-by-ui".into(), name: "NAS".into(), kind: "webdav".into(), host: "https://nas.example/dav".into(), ..Default::default() };
+        c.options.insert("host_key".into(), "SHA256:attacker".into());
+        let saved = svc.save_connection(c, None).unwrap();
+        assert_ne!(saved.id, "../../chosen-by-ui", "ids are issued by the backend");
+        assert!(saved.opt("host_key").is_empty(), "a host key from the caller is never stored");
+
+        // An SFTP connection with a recorded pin (simulating an earlier trust-on-first-use).
+        let mut pinned = Connection { id: String::new(), name: "Server".into(), kind: "sftp".into(), host: "".into(), port: 22, username: "me".into(), ..Default::default() };
+        pinned.id = svc.save_connection(pinned.clone(), None).unwrap().id;
+        svc.config.lock().unwrap().connections.iter_mut().find(|x| x.id == pinned.id).unwrap().options.insert("host_key".into(), "SHA256:genuine".into());
+
+        // Editing it (same host) keeps the genuine pin even if the window sends another one.
+        let mut edit = pinned.clone();
+        edit.name = "Renamed".into();
+        edit.options.insert("host_key".into(), "SHA256:attacker".into());
+        let after = svc.save_connection(edit.clone(), None).unwrap();
+        assert_eq!(after.opt("host_key"), "SHA256:genuine");
+        assert_eq!(after.name, "Renamed");
+
+        // Pointing it at another server drops the old pin (the new server gets pinned afresh).
+        edit.port = 2222;
+        assert!(svc.save_connection(edit, None).unwrap().opt("host_key").is_empty());
+
+        let bad = Connection { kind: "gopher".into(), ..Default::default() };
+        assert!(svc.save_connection(bad, None).unwrap_err().contains("Unknown connection type"));
+    }
+
+    #[test]
+    fn erase_all_data_also_removes_update_files_and_settings_backups() {
+        let d = tempfile::tempdir().unwrap();
+        let cfg = d.path().join("cfg");
+        let svc = Service::new(cfg.clone()).unwrap();
+        svc.save_settings(Settings { bandwidth_kbps: 100, ..Default::default() }).unwrap();
+        fs::create_dir_all(cfg.join("backups")).unwrap();
+        fs::write(cfg.join("backups").join("config-before-0.5.1-1.json"), "{}").unwrap();
+        fs::create_dir_all(cfg.join("updates")).unwrap();
+        fs::write(cfg.join("updates").join("skink-sync-0.5.1.update"), "x").unwrap();
+        fs::write(cfg.join("updates.json"), "{}").unwrap();
+        fs::write(cfg.join("config.unreadable-1.json"), "{ bad").unwrap();
+
+        svc.erase_all_data().unwrap();
+        for gone in ["config.json", "updates.json", "updates", "backups", "config.unreadable-1.json", "activity.json"] {
+            assert!(!cfg.join(gone).exists(), "{gone} should be erased");
+        }
     }
 }

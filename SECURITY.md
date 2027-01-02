@@ -28,10 +28,13 @@ Skink Sync is in beta: only the latest release gets fixes.
   (`..`, drive letters, device names, …) are refused; deletions beyond a safety limit stop the
   sync; replaced and deleted files are kept as versions; message and reply sizes are capped.
 - **Encrypted transport by default** (TLS for FTPS, WebDAV, S3, IMAP and the cloud APIs; SSH for
-  SFTP with the server's host key pinned on first use). Plain FTP and http:// are possible only
+  SFTP with the server's host key pinned on first use, which the app window can never
+  change). Plain FTP and http:// are possible only
   where you choose them.
 - **A locked-down interface:** a strict Content-Security-Policy, no remote code, and backend
-  commands that only accept the job's own folders and links to a fixed list of sites.
+  commands that only accept the job's own folders and links to a fixed list of sites. Job and
+  connection ids are issued by the backend, never taken from the window. These guards have tests
+  (`service.rs` `guard_tests`, `main.rs` `check_link`, `tests/ui-safety.test.mjs`).
 - **Supply chain:** every pull request runs the tests plus `cargo audit` and `npm audit`;
   GitHub Actions are pinned to exact commits; releases come with SHA-256 checksums and a signed
   build-provenance attestation — check a download with

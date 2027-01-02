@@ -174,3 +174,46 @@ pub struct Config {
     /// Saved remote services (SFTP, S3, cloud drives…). Secrets live in the system keychain.
     pub connections: Vec<super::store::Connection>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Settings files are written by older versions and read by newer ones (and, after a manual
+    /// downgrade, the other way round). Missing fields must take their defaults and unknown fields
+    /// must be ignored, or an update would wipe the user's jobs.
+    #[test]
+    fn settings_from_older_and_newer_versions_still_load() {
+        // A file from before automatic updates, pause and mass-delete permission existed.
+        let old = r#"{
+            "settings": { "bandwidth_kbps": 5120, "parallel": 3, "paused": false },
+            "jobs": [{ "id": "a1b2", "name": "Photos", "left": "C:\\Photos", "right": "E:\\Backup",
+                       "mode": "backup", "schedule": { "interval_minutes": 30 } }]
+        }"#;
+        let c: Config = serde_json::from_str(old).unwrap();
+        assert_eq!(c.settings.bandwidth_kbps, 5120);
+        assert!(c.settings.update_check && c.settings.update_interval_hours == 24, "new settings take their defaults");
+        assert!(c.settings.notifications);
+        let j = &c.jobs[0];
+        assert_eq!((j.name.as_str(), j.mode), ("Photos", SyncMode::Backup));
+        assert!(j.enabled && j.verify && !j.paused && !j.allow_mass_delete, "new job fields take safe defaults");
+        assert!(c.connections.is_empty());
+
+        // A file from a future version with fields this one doesn't know.
+        let newer = r#"{ "settings": { "some_future_switch": true }, "jobs": [{ "id": "x", "name": "N", "left": "a", "right": "b", "future_field": [1,2] }], "future_top": {} }"#;
+        let c: Config = serde_json::from_str(newer).unwrap();
+        assert_eq!(c.jobs[0].name, "N");
+
+        // And what this version writes reads back identically.
+        let round: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&round).unwrap(), serde_json::to_value(&c).unwrap());
+    }
+
+    #[test]
+    fn an_empty_or_minimal_file_gives_safe_defaults() {
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert!(c.jobs.is_empty() && !c.settings.paused && c.settings.bandwidth_kbps == 0);
+        let s = Settings::default();
+        assert!(!s.update_auto_download, "updates are never downloaded without the user opting in");
+    }
+}

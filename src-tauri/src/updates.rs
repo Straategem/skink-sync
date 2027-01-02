@@ -558,7 +558,7 @@ impl Updates {
                     }
                 }
                 Err(e) => {
-                    i.phase = if prev == "checking" { "idle" } else if prev == "up_to_date" { "idle" } else { prev };
+                    i.phase = if prev == "checking" || prev == "up_to_date" { "idle" } else { prev };
                     i.error = Some(e);
                 }
             }

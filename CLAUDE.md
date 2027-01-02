@@ -1,5 +1,8 @@
 # Skink Sync — shared project brief
 
+> **Working rules for every agent (Claude, ChatGPT/Codex, IDE agents) are in [AGENTS.md](AGENTS.md).**
+> Start there, then [HANDOFF.md](HANDOFF.md). This file is the product brief.
+
 Read this before working on the app **or** the marketing website. It is the single source of truth
 for what Skink Sync is, how it looks and what has been decided. Keep it current: when a decision
 changes, update this file in the same change.
@@ -92,12 +95,19 @@ for Mac/Linux.
 
 ```
 skink-sync/
-  CLAUDE.md                 this file
+  CLAUDE.md                 this file (product brief)
+  AGENTS.md                 working rules for every agent and contributor (authoritative)
+  HANDOFF.md ARCHITECTURE.md DECISIONS.md   status + next tasks, design + data flow, intentional choices
+  .env.example              every environment variable, dummy values (no .env loader)
+  tests/                    Node tests: manifest contract, UI escaping, sandbox contract
   README.md                 the public face of the project: pitch, download, beta testers, contributing
   CONTRIBUTING.md           how to set up, conventions, sending a PR
   CHANGELOG.md              release notes; each version's section becomes the release text + in-app notes
   RELEASING.md              how releases, signing and automatic updates work; the org policy file
-  scripts/updater-manifest.mjs  completes latest.json (type, minimum version, notes, sizes) in CI
+  scripts/updater-manifest.mjs  completes and validates latest.json (type, minimum version, notes, sizes) in CI
+  scripts/verify.mjs        `npm run verify`: lint → tests → audits → release build
+  scripts/sandbox.mjs       `npm run sandbox`: throwaway settings folder with demo jobs (.sandbox/)
+  scripts/serve-ui.mjs      `npm run ui`: the interface with demo data, no Rust build
   LICENSE                   MIT
   docs/screenshot.png       README screenshot (taken from the browser demo, generic data)
   assets/                   source artwork (original logo, 1024px icon source) — NOT shipped
@@ -180,7 +190,8 @@ lightness and control over bandwidth.
 ## 5. Coding conventions
 
 - Engine code in `src-tauri/src/engine/` stays pure Rust with no Tauri/UI dependencies, and every
-  behaviour change gets a unit test. Run `npm test` (cargo test) before committing.
+  behaviour change gets a unit test. Run `npm run verify` before committing (lint, tests, audits,
+  release build). The Rust code is not rustfmt-formatted: don't mass-reformat.
 - Never risk user data: prefer versioning over deletion, refuse mass deletes, write via temp file +
   rename, verify after copy. Internal files start with `.skink` or end `.skinkpart`.
 - UI: vanilla JS, no framework, no build step — what is in `ui/` is what ships. All colours via CSS variables. Escape any user or file-system text with

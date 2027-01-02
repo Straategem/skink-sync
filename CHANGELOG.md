@@ -25,6 +25,12 @@ Type: feature · Minimum supported version: 0.5.0
 - A damaged settings file is never replaced with empty settings: it is set aside and the copy saved
   before the last update is restored.
 
+### Security
+- A pinned SFTP server key can no longer be changed from the app window; changing a connection's
+  server pins the new one afresh. Connection ids are always issued by the app.
+- Linux: updated the D-Bus library (zbus) to fix a deadlock advisory (RUSTSEC-2026-0752).
+- Erase all Skink Sync data now also removes downloaded updates and the settings backups.
+
 ## [0.5.0] - 2026-12-30
 Type: feature
 

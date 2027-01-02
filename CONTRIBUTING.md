@@ -14,18 +14,18 @@ counts, from a one-line fix to a new storage backend.
 
 ## Getting set up
 
-Prerequisites: [Rust](https://rustup.rs) (stable), Node.js 18+, and the
+Prerequisites: [Rust](https://rustup.rs) 1.94 or newer, Node.js 22+, and the
 [Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
 
 ```sh
 git clone https://github.com/Straategem/skink-sync && cd skink-sync
-npm install          # installs the Tauri CLI
-npm test             # runs the engine's unit tests
-npm run dev          # runs the app
+npm ci               # installs the Tauri CLI
+npm run verify       # lint, tests, audits and a release build (run before every PR)
+npm run dev          # runs the app (npm run sandbox -- --dev: with throwaway demo settings)
 ```
 
-**Interface only?** You don't need Rust. Serve `ui/` with any static server
-(`npx http-server ui -p 5179`) and open it in a browser: it runs against a built-in demo backend.
+**Interface only?** You don't need Rust. `npm run ui` serves `ui/` at http://127.0.0.1:5179,
+where it runs against a built-in demo backend.
 
 **Windows:** keep the checkout in a short path (e.g. `C:\dev\skink-sync`), or set
 `CARGO_TARGET_DIR` to one. The MSVC linker fails on paths over 260 characters.
@@ -50,7 +50,8 @@ state and the UI is only a view.
 
 - **Never risk user data.** Prefer versioning over deletion, refuse mass deletes, write through a
   temp file and rename, verify after copying. Internal files start with `.skink` or end in `.skinkpart`.
-- **Engine changes come with a unit test.** Run `npm test` before you push.
+- **Engine changes come with a unit test.** Run `npm run verify` before you push.
+- The full rules for contributors and AI agents are in [AGENTS.md](AGENTS.md).
 - **Keep it light.** Think twice before adding a crate. There's no fixed-interval polling: idle
   CPU should stay at zero.
 - **UI:** vanilla JS; colours only via the CSS variables in `styles.css`; escape any user or
@@ -59,7 +60,9 @@ state and the UI is only a view.
 - **Secrets** (passwords, keys, tokens) only ever go in the system keychain. Never in config
   files, logs or the repo.
 - **Privacy:** no telemetry or analytics of any kind.
-- **Style:** `cargo fmt`; British spelling in user-facing text ("synchronise", "colour").
+- **Style:** the Rust code is *not* rustfmt-formatted (wide lines): match the surrounding code and
+  don't reformat whole files. `npm run lint` (clippy, warnings are errors) must pass. British
+  spelling in user-facing text ("synchronise", "colour").
 - **Commits:** a clear, imperative summary line, and a body that explains *why*.
 
 ## Sending a pull request
