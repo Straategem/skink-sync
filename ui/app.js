@@ -29,6 +29,7 @@ const ICON = {
   eye: '<svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16M20 20v-4h-4"/></svg>',
   info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>',
   x: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   gauge: '<svg viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.3 19a10 10 0 1 1 17.4 0"/></svg>',
@@ -413,7 +414,7 @@ function renderSettings() {
     </div>
     <div class="scard wide">
       <div class="scard-head"><i class="i-green">${ICON.shield}</i><h3>Privacy &amp; security</h3></div>
-      <div class="muted">Your files and logins stay on your computer. Skink Sync has <b>no analytics and no tracking</b>, and never sends your file names or contents anywhere. The only things it contacts are the servers and cloud services you set up. It's open source, so you can check.</div>
+      <div class="muted">Your files and logins stay on your computer. Skink Sync has <b>no analytics and no tracking</b>, and never sends your file names or contents anywhere. The only things it contacts are the servers and cloud services you set up, and GitHub to check for new versions (a plain request for the public release list, which you can turn off under Updates). It's open source, so you can check.</div>
       <ul class="priv-list">
         <li>${ICON.lock} Connection passwords, keys and sign-ins are kept only in the <b>system keychain</b> (Windows Credential Manager / macOS Keychain / Linux Secret Service) — never in Skink Sync's own files.</li>
         <li>${ICON.check} Copies are checked with BLAKE3; nothing about your files leaves this computer to do it.</li>
@@ -423,6 +424,7 @@ function renderSettings() {
         <button class="btn btn-danger" data-priv="erase">${ICON.trash} Erase all Skink Sync data…</button>
       </div>
     </div>
+    ${renderUpdatesCard()}
     <div class="scard">
       <div class="scard-head"><i class="i-tan">${ICON.info}</i><h3>About</h3></div>
       <div class="muted">Skink Sync ${esc(snap.version)} · built in Rust. Closing this window (✕) keeps Skink Sync running in the tray — syncing carries on and the window's memory is freed. Use <b>Quit</b> in the tray menu to stop it completely.</div>
@@ -470,6 +472,7 @@ viewSettings.addEventListener("change", async (e) => {
   const t = e.target;
   if (t.id === "bw-range") await saveSettings({ bandwidth_kbps: BW_STOPS[+t.value] });
   else if (t.id === "bw-custom") await saveSettings({ bandwidth_kbps: Math.max(0, Math.round(+t.value || 0)) });
+  else if (t.name === "update_interval_hours") await saveSettings({ update_interval_hours: +t.value || 24 });
   else if (t.name) await saveSettings({ [t.name]: t.checked }).catch(() => (t.checked = !t.checked));
   else return;
   renderSettings();
@@ -1490,13 +1493,21 @@ function openLink(url) {
 }
 
 function renderTopbar() {
-  $("#app-ver").textContent = versionLabel();
+  $("#app-ver-text").textContent = versionLabel();
 }
 
 $("#btn-bug").addEventListener("click", () => openLink(issueUrl("bug_report.yml", "[Bug] ")));
 $("#btn-support").addEventListener("click", () => openLink(`${REPO}/discussions`));
 $("#btn-feedback").addEventListener("click", () => openLink(issueUrl("beta_feedback.yml", "[Beta feedback] ")));
 $("#btn-donate").addEventListener("click", () => openLink(DONATE));
+$("#app-ver").addEventListener("click", () => showUpdate());
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-upd-open]")) {
+    showUpdate();
+    if (upd && !upd.info && !upd.unavailable && upd.phase !== "checking") api.invoke("update_check").catch(() => {});
+  }
+  if (e.target.closest("[data-upd-history]") && upd) openLink(upd.releases_url);
+});
 // Footer links (Made with love by Straategem): open in the browser, never inside the app window.
 document.querySelector(".made-by").addEventListener("click", (e) => {
   const a = e.target.closest("a[data-link]");
@@ -1550,6 +1561,219 @@ function maybeAskDonate() {
   };
 }
 
+
+// ---------------------------------------------------------------------------
+// Updates: the version pill is the indicator and opens the update panel; a quiet toast when a new
+// version is found; Settings → Updates for the choices. The engine (updates.rs) does the work.
+// ---------------------------------------------------------------------------
+let upd = null;
+let updToasted = "";
+
+const KIND = {
+  security: ["Security update", "k-sec"],
+  feature: ["New features", "k-feat"],
+  maintenance: ["Maintenance update", "k-maint"],
+};
+
+/** Release notes: "### Heading", "- item" and plain lines; everything escaped. */
+function notesHtml(text) {
+  const inline = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>");
+  let out = "", list = false;
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const li = line.match(/^[-*•]\s+(.*)/);
+    if (list && !li) { out += "</ul>"; list = false; }
+    if (!line) continue;
+    const h = line.match(/^#{1,4}\s+(.*)/);
+    if (h) out += `<h4>${inline(h[1])}</h4>`;
+    else if (li) { if (!list) { out += "<ul>"; list = true; } out += `<li>${inline(li[1])}</li>`; }
+    else out += `<p>${inline(line)}</p>`;
+  }
+  return (list ? out + "</ul>" : out) || '<p class="muted">No release notes were published for this version.</p>';
+}
+
+function updEta(u) {
+  if (!u.rate || !u.total || u.got >= u.total) return "";
+  const s = Math.round((u.total - u.got) / u.rate);
+  return s < 5 ? "a few seconds left" : s < 90 ? `about ${s} s left` : `about ${Math.round(s / 60)} min left`;
+}
+
+function updStatusLine(u) {
+  if (!u) return "";
+  if (u.phase === "checking") return "Checking for updates…";
+  if (u.last_check) return `Last checked ${ago(u.last_check)}`;
+  return "Not checked yet";
+}
+
+function renderUpdateBits() {
+  if (!upd) return;
+  const i = upd.info;
+  const pill = $("#app-ver");
+  pill.classList.toggle("has-update", !!i);
+  pill.classList.toggle("sec", !!i && i.kind === "security");
+  pill.title = i ? `Update available: version ${i.version}` : `Skink Sync ${upd.current} · Check for updates`;
+  // A version the latest release no longer supports gets a banner until it's updated.
+  const b = $("#upd-banner");
+  b.hidden = !upd.unsupported;
+  if (upd.unsupported) b.innerHTML = `<b>This version of Skink Sync (${esc(upd.current)}) is no longer supported.</b> Update to ${esc(i.version)} to keep getting fixes and security updates. <button class="btn btn-sm" data-upd-open>Update now</button>`;
+  if ($("#upd-panel") && !$("#modal").hidden) showUpdate(true);
+  if (view === "settings" && $("#upd-card")) $("#upd-card").outerHTML = renderUpdatesCard();
+  // Tell the user once per version (per session), unless snoozed; never over an open dialog.
+  if (i && upd.prompt && updToasted !== i.version && $("#modal").hidden && ["available", "ready"].includes(upd.phase)) {
+    updToasted = i.version;
+    const [kind] = KIND[i.kind] || KIND.maintenance;
+    const t = document.createElement("div");
+    t.className = "toast upd-toast" + (i.kind === "security" ? " sec" : "");
+    t.innerHTML = `<div><b>Skink Sync ${esc(i.version)} is available</b><span>${esc(kind)}${upd.phase === "ready" ? " · downloaded and ready" : ""}</span></div>
+      <div class="upd-toast-btns">${upd.mandatory ? "" : '<button class="btn btn-sm btn-ghost" data-t="later">Later</button>'}<button class="btn btn-sm btn-primary" data-t="open">Details</button></div>`;
+    t.onclick = (e) => {
+      const x = e.target.closest("[data-t]")?.dataset.t;
+      if (x === "later") { api.invoke("update_snooze", { hours: 4 }); t.remove(); }
+      if (x === "open") { t.remove(); showUpdate(); }
+    };
+    $("#toasts").append(t);
+  }
+  // After an update: say how it went, once.
+  if (upd.notice) {
+    const n = upd.notice;
+    api.invoke("update_dismiss_notice");
+    upd.notice = null;
+    if (n.kind === "updated") {
+      const t = document.createElement("div");
+      t.className = "toast upd-toast ok";
+      t.innerHTML = `<div><b>Updated to version ${esc(n.to)} ✓</b><span>Your jobs and settings were kept.</span></div>
+        <div class="upd-toast-btns"><button class="btn btn-sm btn-ghost" data-t="x">OK</button><button class="btn btn-sm btn-primary" data-t="new">What's new</button></div>`;
+      t.onclick = (e) => {
+        const x = e.target.closest("[data-t]")?.dataset.t;
+        if (x === "new") openLink(`${upd.releases_url}/tag/v${n.to}`);
+        if (x) t.remove();
+      };
+      $("#toasts").append(t);
+      setTimeout(() => t.remove(), 15000);
+    } else {
+      const t = document.createElement("div");
+      t.className = "toast upd-toast fail";
+      t.innerHTML = `<div><b>The update to ${esc(n.to)} didn't finish</b><span>You're still on ${esc(n.from)}, and nothing was changed.</span></div>
+        <div class="upd-toast-btns"><button class="btn btn-sm btn-ghost" data-t="x">OK</button><button class="btn btn-sm btn-primary" data-t="retry">Try again</button></div>`;
+      t.onclick = (e) => {
+        const x = e.target.closest("[data-t]")?.dataset.t;
+        if (x === "retry") { t.remove(); showUpdate(); call("update_check", {}).catch(() => {}); }
+        if (x) t.remove();
+      };
+      $("#toasts").append(t);
+    }
+  }
+}
+
+/** The update panel. `refresh` redraws it in place (progress) without resetting the dialog. */
+function showUpdate(refresh = false) {
+  const u = upd;
+  if (!u) return;
+  const i = u.info;
+  const e = u.effective || {};
+  const running = (snap.jobs || []).some((j) => j.status && j.status.state === "running");
+  let body = "", foot = "";
+  const stamp = `<div class="upd-meta">Installed: version ${esc(u.current)} · ${esc(updStatusLine(u))}</div>`;
+  const err = u.error ? `<div class="form-error">${esc(u.error)}</div>` : "";
+  const notes = `<button class="btn btn-ghost" data-u="history">All release notes</button>`;
+
+  if (u.unavailable) {
+    body = `<div class="upd-hero"><i class="upd-ico">${ICON.info}</i><div><h3>Automatic updates are off in this copy</h3><p>${esc(u.unavailable)}</p></div></div>${stamp}`;
+    foot = `${notes}<span class="spacer"></span><button class="btn btn-primary" data-u="site">Open skinksync.app</button>`;
+  } else if (e.disabled) {
+    body = `<div class="upd-hero"><i class="upd-ico">${ICON.shield}</i><div><h3>Updates are managed by ${esc(e.managed_by || "your organisation")}</h3><p>Your administrator installs new versions of Skink Sync for you.</p></div></div>${stamp}`;
+    foot = `${notes}<span class="spacer"></span><button class="btn" data-u="close">Close</button>`;
+  } else if (!i) {
+    const checking = u.phase === "checking";
+    body = `<div class="upd-hero">${checking ? '<div class="spinner"></div>' : `<i class="upd-ico ok">${ICON.check}</i>`}<div>
+        <h3>${checking ? "Checking for updates…" : u.phase === "up_to_date" ? "You're up to date" : "Check for updates"}</h3>
+        <p>${checking ? "Asking GitHub for the latest release." : u.phase === "up_to_date" ? `Version ${esc(u.current)} is the latest.` : "See whether a newer version of Skink Sync is out."}</p></div></div>${err}${stamp}`;
+    foot = `${notes}<span class="spacer"></span><button class="btn" data-u="close">Close</button><button class="btn btn-primary" data-u="check" ${checking ? "disabled" : ""}>${ICON.refresh || ""} Check now</button>`;
+  } else {
+    const [kind, kcls] = KIND[i.kind] || KIND.maintenance;
+    const facts = [i.date ? new Date(i.date).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "", i.size ? bytes(i.size) : ""].filter(Boolean).join(" · ");
+    let action = "";
+    if (u.phase === "downloading") {
+      const pct = u.total ? Math.min(100, Math.floor((u.got / u.total) * 100)) : 0;
+      action = `<div class="upd-progress"><div class="progress ${u.total ? "" : "indet"}"><div style="width:${pct}%"></div></div>
+        <div class="upd-prog-text"><b>${u.total ? pct + "%" : "Downloading…"}</b><span>${bytes(u.got)}${u.total ? ` of ${bytes(u.total)}` : ""}${updEta(u) ? " · " + updEta(u) : ""}</span></div>
+        <div class="hint">Keep working: the download carries on in the background. It's checked against Skink Sync's signature before anything is installed.</div></div>`;
+    } else if (u.phase === "ready" || u.phase === "installing") {
+      action = `<div class="upd-ready">${ICON.check}<div><b>${u.phase === "installing" ? "Installing…" : "Downloaded and verified"}</b>
+        <span>Skink Sync closes for a moment while it installs, then reopens by itself. Your jobs, settings and logins are kept, and a copy of your settings is saved first.</span>
+        ${running ? '<span class="upd-warn">A sync is running: it stops at a safe point and carries on where it left off after the update.</span>' : ""}
+        ${u.install_on_quit && !u.mandatory ? '<span class="upd-note">Set to install the next time you quit Skink Sync.</span>' : ""}</div></div>`;
+    }
+    body = `<div class="upd-head"><div><div class="upd-kind ${kcls}">${esc(kind)}</div><h3>Skink Sync ${esc(i.version)}</h3><div class="upd-facts">${esc(facts)}</div></div><button class="linkbtn" data-u="notes">Full release notes ↗</button></div>
+      ${u.unsupported ? `<div class="form-error">Version ${esc(u.current)} is no longer supported. Please install this update.</div>` : ""}
+      ${u.mandatory ? `<div class="upd-mandatory">${ICON.shield} ${esc(e.managed_by || "Your organisation")} requires security updates. This one installs the next time Skink Sync quits, or now if you prefer.</div>` : ""}
+      ${action}${err}
+      <div class="upd-notes">${notesHtml(i.notes)}</div>${stamp}`;
+    const later = u.mandatory ? "" : u.phase === "ready"
+      ? `<button class="btn btn-ghost" data-u="tomorrow">Remind me tomorrow</button>${u.install_on_quit ? "" : '<button class="btn" data-u="onquit">Install when I quit</button>'}`
+      : `<button class="btn btn-ghost" data-u="later">Remind me later</button>`;
+    const main = u.phase === "available" ? '<button class="btn btn-primary" data-u="download">Download and install</button>'
+      : u.phase === "downloading" ? '<button class="btn" data-u="cancel">Cancel download</button>'
+      : u.phase === "ready" ? '<button class="btn btn-primary" data-u="install">Restart and install</button>'
+      : '<button class="btn btn-primary" disabled>Installing…</button>';
+    foot = `<span class="spacer"></span>${u.phase === "downloading" ? "" : later}${main}`;
+  }
+  const html = `<div id="upd-panel">${body}</div>`;
+  if (refresh) { $("#modal-body").innerHTML = html; $("#modal-foot").innerHTML = foot; }
+  else { document.querySelectorAll(".upd-toast:not(.ok)").forEach((t) => t.remove()); modal(i && !u.unavailable && !e.disabled ? "Update available" : "Updates", html, foot, true); }
+  $("#modal-foot").onclick = updAction;
+  $("#modal-body").onclick = updAction;
+}
+
+async function updAction(e) {
+  const x = e.target.closest("[data-u]")?.dataset.u;
+  if (!x) return;
+  const i = upd && upd.info;
+  try {
+    if (x === "close") return closeModal();
+    if (x === "check") return await api.invoke("update_check");
+    if (x === "download") return await api.invoke("update_download");
+    if (x === "cancel") return await api.invoke("update_cancel");
+    if (x === "later") { await api.invoke("update_snooze", { hours: 4 }); closeModal(); return toast("We'll remind you later"); }
+    if (x === "tomorrow") { await api.invoke("update_snooze", { hours: 24 }); closeModal(); return toast("We'll remind you tomorrow"); }
+    if (x === "onquit") { await api.invoke("update_install_on_quit", { on: true }); closeModal(); return toast("The update will install when you quit Skink Sync"); }
+    if (x === "install") { e.target.disabled = true; return await api.invoke("update_install"); }
+    if (x === "notes" && i) return openLink(i.notes_url);
+    if (x === "history") return openLink(upd.releases_url);
+    if (x === "site") return openLink("https://skinksync.app/download");
+  } catch (err) {
+    // The panel shows the error from the engine; a toast covers anything else.
+    if (!upd || !upd.error) toast(String(err), true);
+  }
+}
+
+function renderUpdatesCard() {
+  const u = upd || { effective: {} };
+  const e = u.effective || {};
+  const s = snap.settings;
+  const i = u.info;
+  const lock = (on, html) => on ? html.replace("<input ", "<input disabled ") : html;
+  const status = u.unavailable ? esc(u.unavailable)
+    : e.disabled ? `Updates are managed by ${esc(e.managed_by || "your organisation")}.`
+    : i ? `<b class="upd-avail">Version ${esc(i.version)} is available.</b>`
+    : u.phase === "up_to_date" ? "You're up to date." : "";
+  const intervals = [[6, "Every 6 hours"], [12, "Every 12 hours"], [24, "Once a day"], [168, "Once a week"]];
+  const iv = e.interval_hours || s.update_interval_hours || 24;
+  return `<div class="scard" id="upd-card">
+      <div class="scard-head"><i class="i-purple">${ICON.refresh || ICON.info}</i><h3>Updates</h3></div>
+      <div class="muted">Installed: <b>version ${esc(snap.version)}</b>. ${status} <span class="upd-when">${esc(updStatusLine(u))}</span></div>
+      ${e.managed_by && !e.disabled ? `<div class="hint">Some choices are set by ${esc(e.managed_by)}.</div>` : ""}
+      ${lock(e.lock_check || u.unavailable, toggle("update_check", "Check for updates automatically", "When Skink Sync starts and then regularly. Only the public release list is fetched; nothing about you or your files is sent.", e.lock_check ? e.auto_check : s.update_check))}
+      <label class="toggle-row"><div class="t"><b style="white-space:nowrap">How often</b></div>
+        <select class="input upd-interval" name="update_interval_hours" ${e.lock_interval || u.unavailable ? "disabled" : ""}>${intervals.map(([h, n]) => `<option value="${h}" ${h === iv ? "selected" : ""}>${n}</option>`).join("")}${intervals.some(([h]) => h === iv) ? "" : `<option selected value="${iv}">Every ${iv} hours</option>`}</select></label>
+      ${lock(e.lock_download || u.unavailable, toggle("update_auto_download", "Download updates in the background", "Ready to install when you are. Installing always waits for you.", e.lock_download ? e.auto_download : s.update_auto_download))}
+      <div class="row" style="gap:8px;margin-top:12px">
+        <button class="btn" data-upd-open>${i ? "View update" : "Check for updates"}</button>
+        <button class="btn btn-ghost" data-upd-history>Release notes</button>
+      </div>
+    </div>`;
+}
+
 // ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
@@ -1559,6 +1783,11 @@ function maybeAskDonate() {
     : demoBackend();
   snap = await api.invoke("get_snapshot");
   render();
+  upd = await api.invoke("update_status").catch(() => null);
+  renderUpdateBits();
+  if (location.hash === "#update") { history.replaceState(null, "", location.pathname); showUpdate(); }
+  api.listen("update", (u) => { upd = u; renderUpdateBits(); });
+  api.listen("open-update", () => showUpdate());
   maybeAskDonate();
   // Snapshots can arrive faster than the page can draw them: keep only the newest and draw it
   // once per frame, so a burst never backs up the window.
@@ -1584,8 +1813,18 @@ function maybeAskDonate() {
 function demoBackend() {
   const now = Date.now();
   const listeners = [];
+  const updListeners = [];
+  // A simulated release, so the update panel can be previewed in a browser.
+  var DEMO_UPDATE = { version: "0.5.1", date: now - 86400e3, kind: "maintenance", size: 6_300_000, min_supported: "0.5.0",
+    notes_url: "https://github.com/Straategem/skink-sync/releases",
+    notes: "### Improvements\n- Automatic updates: Skink Sync now tells you when a new version is out and installs it when it suits you\n- The sync ring keeps its score while a job is only checking for changes\n### Fixes\n- The window no longer freezes in very busy folders (e.g. OneDrive)\n- A damaged settings file is never replaced with empty settings" };
+  var demoUpd = { phase: "idle", current: "0.5.0", info: null, got: 0, total: 0, rate: 0, error: null, last_check: now - 3 * 3600e3, prompt: false, mandatory: false,
+    install_on_quit: false, unsupported: false, unavailable: null, notice: null, releases_url: "https://github.com/Straategem/skink-sync/releases",
+    effective: { auto_check: true, interval_hours: 24, auto_download: false, disabled: false, mandatory_security: false, lock_check: false, lock_interval: false, lock_download: false, managed_by: null } };
+  const demoUpdEmit = () => updListeners.filter((l) => l.e === "update").forEach((l) => l.f({ ...demoUpd }));
+  setTimeout(() => { if (demoUpd.phase === "idle") { Object.assign(demoUpd, { phase: "available", info: DEMO_UPDATE, prompt: true, last_check: Date.now() }); demoUpdEmit(); } }, 2500);
   const state = {
-    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, notifications: true, tray_grayscale: false },
+    settings: { bandwidth_kbps: 5120, parallel: 2, paused: false, launch_at_login: true, start_minimized: false, notifications: true, tray_grayscale: false, update_check: true, update_interval_hours: 24, update_auto_download: false },
     running: "b",
     rate: 3_400_000,
     version: "0.5.0",
@@ -1621,6 +1860,21 @@ function demoBackend() {
     set_paused: ({ paused }) => { state.settings.paused = paused; emit(); },
     pause_job: ({ id, paused }) => { const j = state.jobs.find((x) => x.id === id); if (j) { j.paused = paused; j.status.state = paused ? "idle" : "queued"; } emit(); },
     save_settings: ({ settings }) => { state.settings = settings; emit(); },
+    update_status: () => ({ ...demoUpd }),
+    update_check: () => { demoUpd.phase = "checking"; demoUpdEmit(); setTimeout(() => { Object.assign(demoUpd, { phase: "available", info: DEMO_UPDATE, last_check: Date.now(), prompt: true }); demoUpdEmit(); }, 900); return { ...demoUpd }; },
+    update_download: () => {
+      Object.assign(demoUpd, { phase: "downloading", got: 0, total: DEMO_UPDATE.size, rate: 2_100_000 });
+      const tick = setInterval(() => {
+        demoUpd.got = Math.min(demoUpd.total, demoUpd.got + 900_000);
+        if (demoUpd.got >= demoUpd.total) { clearInterval(tick); demoUpd.phase = "ready"; }
+        demoUpdEmit();
+      }, 300);
+    },
+    update_cancel: () => { Object.assign(demoUpd, { phase: "available", got: 0 }); demoUpdEmit(); },
+    update_install: () => { demoUpd.phase = "installing"; demoUpdEmit(); },
+    update_install_on_quit: ({ on }) => { demoUpd.install_on_quit = on; demoUpdEmit(); },
+    update_snooze: () => { demoUpd.prompt = false; demoUpdEmit(); },
+    update_dismiss_notice: () => { demoUpd.notice = null; },
     save_job: ({ job }) => {
       if (!job.name) throw "Please give the job a name";
       if (!job.left || !job.right) throw "Both locations must be set";
@@ -1679,6 +1933,6 @@ function demoBackend() {
   };
   return {
     invoke: async (cmd, args) => handlers[cmd](args || {}),
-    listen: (_e, f) => listeners.push(f),
+    listen: (e, f) => (e === "snapshot" ? listeners.push(f) : updListeners.push({ e, f })),
   };
 }

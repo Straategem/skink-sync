@@ -111,6 +111,10 @@ pub struct Service {
     cv: Condvar,
     pub throttle: Throttle,
     cancel: AtomicBool,
+    /// Set while an update installs: no new sync starts.
+    holding: AtomicBool,
+    /// The version shown in the UI: the installed app's (set by main from the Tauri package info).
+    app_version: Mutex<String>,
     running: Mutex<Option<String>>,
     run_lock: Mutex<()>,
     activity: Mutex<VecDeque<Activity>>,
@@ -138,14 +142,32 @@ fn new_id() -> String {
     format!("{:x}", crate::engine::util::to_nanos(std::time::SystemTime::now()))
 }
 
+/// Reads config.json. If it exists but can't be read (damaged, or written by an incompatible
+/// version), it is never silently replaced with empty settings — that would wipe the user's jobs on
+/// the next save. It is set aside as config.unreadable-<time>.json and the newest good backup
+/// (taken before each update) is restored instead. Returns a message for the Activity list.
+fn load_config(dir: &std::path::Path, path: &std::path::Path) -> (Config, Option<String>) {
+    let Ok(bytes) = fs::read(path) else { return (Config::default(), None) };
+    if let Ok(c) = serde_json::from_slice::<Config>(&bytes) {
+        return (c, None);
+    }
+    let aside = dir.join(format!("config.unreadable-{}.json", now_ms()));
+    let _ = fs::rename(path, &aside);
+    let name = aside.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(b) = crate::updates::newest_good_backup(&dir.join("backups")) {
+        if let Some(c) = fs::read(&b).ok().and_then(|x| serde_json::from_slice::<Config>(&x).ok()) {
+            let _ = fs::copy(&b, path);
+            return (c, Some(format!("Your settings file couldn't be read, so the copy saved before the last update was restored. The unreadable file was kept as {name}.")));
+        }
+    }
+    (Config::default(), Some(format!("Your settings file couldn't be read and there was no backup to restore, so Skink Sync started with no jobs. The unreadable file was kept as {name}.")))
+}
+
 impl Service {
     pub fn new(config_dir: PathBuf) -> Result<Arc<Self>, String> {
         fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
         let config_path = config_dir.join("config.json");
-        let config: Config = fs::read(&config_path)
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let (config, recovered) = load_config(&config_dir, &config_path);
         // Builds before 0.5 needed a licence and kept its key in licence.json; it is no longer used.
         let _ = fs::remove_file(config_dir.join("licence.json"));
         let state_dir = config_dir.join("state");
@@ -165,6 +187,8 @@ impl Service {
             queue: Mutex::default(),
             cv: Condvar::new(),
             cancel: AtomicBool::new(false),
+            holding: AtomicBool::new(false),
+            app_version: Mutex::new(env!("CARGO_PKG_VERSION").into()),
             running: Mutex::default(),
             run_lock: Mutex::default(),
             activity: Mutex::new(activity),
@@ -182,6 +206,9 @@ impl Service {
         let jobs = svc.config.lock().unwrap().jobs.clone();
         for j in &jobs {
             svc.init_status(j);
+        }
+        if let Some(msg) = recovered {
+            svc.log("", "warn", msg);
         }
         Ok(svc)
     }
@@ -235,11 +262,39 @@ impl Service {
         self.config.lock().unwrap().settings.clone()
     }
 
+    /// An app-wide line in the Activity list (used by the updater).
+    pub fn note(&self, kind: &str, message: impl Into<String>) {
+        self.log("", kind, message);
+    }
+
+    /// Before an update installs: start nothing new, and let a running sync stop at a safe point
+    /// (its progress is checkpointed, so it carries on after the restart). Waits up to `max`.
+    pub fn stop_for_update(&self, max: Duration) {
+        self.holding.store(true, Ordering::Relaxed);
+        if self.running.lock().unwrap().is_some() {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        let t = Instant::now();
+        while self.running.lock().unwrap().is_some() && t.elapsed() < max {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The update didn't go ahead: carry on as before.
+    pub fn resume_after_update(&self) {
+        self.holding.store(false, Ordering::Relaxed);
+        self.cv.notify_all();
+    }
+
     fn job(&self, id: &str) -> Result<Job, String> {
         self.config.lock().unwrap().jobs.iter().find(|j| j.id == id).cloned().ok_or_else(|| "Job not found".to_string())
     }
 
     // ---------- lifecycle ----------
+
+    pub fn set_app_version(&self, v: String) {
+        *self.app_version.lock().unwrap() = v;
+    }
 
     pub fn start(self: &Arc<Self>) {
         let jobs = self.config.lock().unwrap().jobs.clone();
@@ -776,6 +831,18 @@ impl Service {
         self.activity.lock().unwrap().clear();
         let _ = fs::remove_dir_all(&self.state_dir);
         let _ = fs::remove_dir_all(&self.versions_dir);
+        // Update bookkeeping and the settings copies taken before updates (they hold job paths and
+        // connection details too), plus any settings file set aside as unreadable.
+        if let Some(dir) = self.config_path.parent() {
+            let _ = fs::remove_file(dir.join("updates.json"));
+            let _ = fs::remove_dir_all(dir.join("updates"));
+            let _ = fs::remove_dir_all(dir.join("backups"));
+            for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+                if e.file_name().to_string_lossy().starts_with("config.unreadable-") {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
         Ok(())
     }
 
@@ -925,7 +992,7 @@ impl Service {
             rate: self.rate.load(Ordering::Relaxed),
             running: self.running.lock().unwrap().clone(),
             activity: self.activity.lock().unwrap().iter().take(150).cloned().collect(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: self.app_version.lock().unwrap().clone(),
             connections: c.connections,
             preview: self.preview_progress.lock().unwrap().clone(),
         }
@@ -1071,7 +1138,7 @@ fn worker(me: Weak<Service>) {
         let id = {
             let mut q = svc.queue.lock().unwrap();
             loop {
-                if !svc.settings().paused {
+                if !svc.settings().paused && !svc.holding.load(Ordering::Relaxed) {
                     if let Some(id) = q.pop_front() {
                         break Some(id);
                     }
@@ -1260,6 +1327,32 @@ fn keep_offline(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unreadable_settings_file_is_never_silently_replaced() {
+        let d = std::env::temp_dir().join(format!("skink-cfg-{}", now_ms()));
+        fs::create_dir_all(d.join("backups")).unwrap();
+        let path = d.join("config.json");
+        // No backup: start empty, but keep the damaged file.
+        fs::write(&path, "{ half a file").unwrap();
+        let (c, msg) = load_config(&d, &path);
+        assert!(c.jobs.is_empty() && msg.unwrap().contains("no backup"));
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("config.unreadable-")).count(), 1);
+        // With a backup from before an update: it is restored.
+        let mut good = Config::default();
+        good.jobs.push(Job { id: "j1".into(), name: "Photos".into(), ..Default::default() });
+        fs::write(d.join("backups").join("config-before-0.5.1-1.json"), serde_json::to_vec(&good).unwrap()).unwrap();
+        fs::write(&path, "{ damaged again").unwrap();
+        let (c, msg) = load_config(&d, &path);
+        assert_eq!(c.jobs[0].name, "Photos");
+        assert!(msg.unwrap().contains("restored"));
+        assert!(serde_json::from_slice::<Config>(&fs::read(&path).unwrap()).is_ok(), "the restored copy is back in place");
+        // A readable file loads untouched.
+        let (c, msg) = load_config(&d, &path);
+        assert!(msg.is_none() && c.jobs.len() == 1);
+        let _ = fs::remove_dir_all(d);
+    }
 
     #[test]
     fn a_flood_of_changes_sends_only_a_few_snapshots() {

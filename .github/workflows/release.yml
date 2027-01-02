@@ -23,7 +23,19 @@ jobs:
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: write   # tauri-action creates the release and uploads the installers
+    env:
+      # Automatic updates: every package is signed with the project's updater key (minisign/Ed25519).
+      # The app only installs packages whose signature matches the public key in tauri.conf.json.
+      # The private key lives only in these repository secrets; see RELEASING.md.
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
+      - name: Updater signing key present
+        if: env.TAURI_SIGNING_PRIVATE_KEY == ''
+        run: |
+          echo "::error::The TAURI_SIGNING_PRIVATE_KEY secret is not set, so update packages can't be signed and existing users would never receive this release. See RELEASING.md."
+          exit 1
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -49,6 +61,23 @@ jobs:
 
       - run: npm ci
 
+      - name: Release notes from CHANGELOG.md
+        id: notes
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "${{ github.ref_type }}" = "tag" ] && [ "${{ github.ref_name }}" != "v$VERSION" ]; then
+            echo "::error::Tag ${{ github.ref_name }} does not match the app version $VERSION in tauri.conf.json."; exit 1
+          fi
+          {
+            echo "body<<SKINK_NOTES_EOF"
+            node scripts/updater-manifest.mjs notes "$VERSION"
+            echo ""
+            echo "---"
+            echo "Already using Skink Sync 0.5.1 or later? It updates itself: look for the dot on the version button. Installers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper warn the first time; see the README. Report anything odd: https://github.com/Straategem/skink-sync/issues"
+            echo "SKINK_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Engine tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
@@ -69,15 +98,42 @@ jobs:
           # Manual runs (workflow_dispatch) only make a draft, to check a build without announcing it.
           tagName: ${{ github.ref_type == 'tag' && github.ref_name || 'v__VERSION__' }}
           releaseName: "Skink Sync v__VERSION__ beta"
-          releaseBody: "Open-source beta. Installers are not code-signed yet, so Windows SmartScreen and macOS Gatekeeper will warn the first time - see the README for how to open it. Please report anything odd: https://github.com/Straategem/skink-sync/issues"
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: ${{ github.ref_type != 'tag' }}
-          prerelease: true
+          # Not a GitHub "pre-release": the app finds updates at releases/latest/, which skips
+          # pre-releases. The beta status is in the release name and the app itself.
+          prerelease: false
+          # Publish latest.json (the updater manifest) with the installers.
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
+
+  # Add Skink Sync's own fields to latest.json: release type, minimum supported version, notes and
+  # download sizes. Runs once all platforms have uploaded their part of the manifest.
+  updater-manifest:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Complete latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir .
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets > assets.json
+          node scripts/updater-manifest.mjs manifest "${TAG#v}" latest.json assets.json
+          gh release upload "$TAG" latest.json --clobber --repo "$GITHUB_REPOSITORY"
 
   # Publish SHA-256 checksums and a signed build-provenance attestation for every installer, so
   # anyone can check a download really came from this workflow (gh attestation verify <file>).
   checksums:
-    needs: build
+    needs: [build, updater-manifest]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -91,7 +147,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           mkdir dl
-          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' --pattern '*.tar.gz' --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm'
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dl --pattern '*.exe' --pattern '*.msi' --pattern '*.dmg' --pattern '*.tar.gz' --pattern '*.AppImage' --pattern '*.deb' --pattern '*.rpm' --pattern '*.sig' --pattern 'latest.json'
           (cd dl && sha256sum -- *) > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2

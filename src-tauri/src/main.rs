@@ -3,6 +3,7 @@
 
 mod engine;
 mod service;
+mod updates;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::Arc;
@@ -22,18 +23,27 @@ use engine::versions::VersionItem;
 use service::{Service, Snapshot};
 
 struct AppState(Arc<Service>);
+struct UpState(Arc<updates::Updates>);
 
 type R<T> = Result<T, String>;
 
 /// The window is created on demand and destroyed when closed, so that while
 /// Skink Sync runs in the background no web view is kept in memory.
 fn show_main(app: &AppHandle) {
+    open_window(app, false);
+}
+
+/// Opens (or focuses) the window; `update` also opens the update panel.
+fn open_window(app: &AppHandle, update: bool) {
     #[cfg(target_os = "macos")]
     let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
+        if update {
+            let _ = app.emit("open-update", ());
+        }
         return;
     }
     // Open large enough to show the overview and the job cards without scrolling, capped to the
@@ -49,7 +59,7 @@ fn show_main(app: &AppHandle) {
         .unwrap_or((1366.0, 768.0));
     let width = (sw * 0.9).min(1320.0).max(880.0);
     let height = (sh - 110.0).min(1010.0).max(600.0);
-    let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let _ = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(if update { "index.html#update" } else { "index.html" }.into()))
         .title("Skink Sync")
         .inner_size(width, height)
         .min_inner_size(880.0, 600.0)
@@ -59,6 +69,49 @@ fn show_main(app: &AppHandle) {
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> R<T> + Send + 'static) -> R<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn update_status(u: State<UpState>) -> updates::UpdateView {
+    u.0.view()
+}
+
+#[tauri::command]
+async fn update_check(u: State<'_, UpState>) -> R<updates::UpdateView> {
+    let u = u.0.clone();
+    u.check(true).await
+}
+
+#[tauri::command]
+fn update_download(u: State<UpState>) -> R<()> {
+    u.0.start_download()
+}
+
+#[tauri::command]
+fn update_cancel(u: State<UpState>) {
+    u.0.cancel_download();
+}
+
+/// Restart now and install. Waits for a running sync to stop at a safe point first.
+#[tauri::command]
+async fn update_install(u: State<'_, UpState>) -> R<()> {
+    let u = u.0.clone();
+    blocking(move || u.install(true)).await
+}
+
+#[tauri::command]
+fn update_install_on_quit(u: State<UpState>, on: bool) {
+    u.0.set_install_on_quit(on);
+}
+
+#[tauri::command]
+fn update_snooze(u: State<UpState>, hours: u32) {
+    u.0.snooze(hours);
+}
+
+#[tauri::command]
+fn update_dismiss_notice(u: State<UpState>) {
+    u.0.dismiss_notice();
 }
 
 #[tauri::command]
@@ -325,6 +378,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             save_job,
@@ -354,7 +408,15 @@ fn main() {
             connect_cloud,
             cancel_cloud_sign_in,
             open_folder,
-            open_link
+            open_link,
+            update_status,
+            update_check,
+            update_download,
+            update_cancel,
+            update_install,
+            update_install_on_quit,
+            update_snooze,
+            update_dismiss_notice
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -366,16 +428,38 @@ fn main() {
                 None => app.path().app_config_dir()?,
             };
             let svc = Service::new(dir.clone()).map_err(std::io::Error::other)?;
+            svc.set_app_version(app.package_info().version.to_string());
 
             // Tray icon and menu.
             let open = MenuItem::with_id(app, "open", "Open Skink Sync", true, None::<&str>)?;
             let sync_all = MenuItem::with_id(app, "sync_all", "Sync all now", true, None::<&str>)?;
             let pause = MenuItem::with_id(app, "pause", "Pause syncing", true, None::<&str>)?;
+            let check_updates = MenuItem::with_id(app, "updates", "Check for updates…", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit Skink Sync", true, None::<&str>)?;
             let sep1 = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&open, &sep1, &sync_all, &pause, &sep2, &quit])?;
+            let menu = Menu::with_items(app, &[&open, &sep1, &sync_all, &pause, &sep2, &check_updates, &quit])?;
             let tray_svc = svc.clone();
+
+            // Updates: checked at start-up and on an interval; the tray item reflects what's found.
+            let upd = updates::Updates::new(app.handle().clone(), svc.clone(), &dir);
+            let last_label = std::sync::Mutex::new(String::new());
+            upd.set_on_change(Box::new(move |v| {
+                let ver = v.info.as_ref().map(|i| i.version.as_str()).unwrap_or("");
+                let label = match v.phase.as_str() {
+                    "available" => format!("Update available: v{ver}…"),
+                    "downloading" => format!("Downloading update v{ver}…"),
+                    "ready" => format!("Restart to update to v{ver}"),
+                    "installing" => "Installing update…".to_string(),
+                    _ => "Check for updates…".to_string(),
+                };
+                let mut l = last_label.lock().unwrap();
+                if *l != label {
+                    let _ = check_updates.set_text(&label);
+                    *l = label;
+                }
+            }));
+            let tray_upd = upd.clone();
             TrayIconBuilder::with_id("main")
                 .icon(tray_icon(false, svc.settings().tray_grayscale))
                 .tooltip("Skink Sync")
@@ -388,7 +472,29 @@ fn main() {
                         let p = !tray_svc.settings().paused;
                         let _ = tray_svc.set_paused(p);
                     }
-                    "quit" => app.exit(0),
+                    "updates" => {
+                        open_window(app, true);
+                        let u = tray_upd.clone();
+                        if !matches!(u.view().phase.as_str(), "available" | "downloading" | "ready" | "installing") {
+                            tauri::async_runtime::spawn(async move {
+                                let _ = u.check(true).await;
+                            });
+                        }
+                    }
+                    "quit" => {
+                        // A downloaded update the user chose to "install when I quit" goes in now
+                        // (without reopening the app afterwards).
+                        if tray_upd.wants_install_on_quit() {
+                            let u = tray_upd.clone();
+                            let app = app.clone();
+                            std::thread::spawn(move || {
+                                let _ = u.install(false);
+                                app.exit(0);
+                            });
+                        } else {
+                            app.exit(0);
+                        }
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, ev| {
@@ -455,7 +561,9 @@ fn main() {
 
             let start_hidden = minimized_arg || svc.settings().start_minimized;
             app.manage(AppState(svc.clone()));
+            app.manage(UpState(upd.clone()));
             svc.start();
+            upd.start();
             if !start_hidden {
                 show_main(app.handle());
             }

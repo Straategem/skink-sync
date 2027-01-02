@@ -56,6 +56,9 @@ Most sync tools are either heavy (a whole browser engine running in the backgrou
 - ⏯️ **Pause and resume** any job. A paused job really stays paused, even across restarts.
 - 🔒 **Private by design:** no accounts, no telemetry, no analytics. Passwords and keys live only
   in your system keychain. File names and contents never leave your computer.
+- 🔄 **Updates itself, when it suits you:** Skink Sync tells you when a new version is out and
+  installs it now, later or when you quit. Every update is checked against its digital signature
+  first. ([How it works](RELEASING.md))
 
 ### Works with
 

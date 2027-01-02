@@ -16,7 +16,12 @@ Skink Sync is in beta: only the latest release gets fixes.
 
 ## How Skink Sync protects you
 
-- **No telemetry, no accounts.** The app only talks to the servers and cloud services you add.
+- **No telemetry, no accounts.** The app only talks to the servers and cloud services you add, and
+  to GitHub to check for new versions (one plain HTTPS request for the public release manifest; it
+  can be turned off in Settings → Updates).
+- **Signed updates.** Every update package is signed with the project's updater key and verified
+  against the public key built into the app, after download and again before install. The signature
+  covers the version, and only newer versions are accepted (no downgrades). See RELEASING.md.
 - **Secrets stay in the system keychain** (Windows Credential Manager, macOS Keychain, Secret
   Service) — never in Skink Sync's own files or logs. Settings → Privacy & security can wipe them.
 - **Untrusted servers are treated as untrusted.** File names that could escape the job's folder

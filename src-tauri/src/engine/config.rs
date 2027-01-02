@@ -152,11 +152,17 @@ pub struct Settings {
     pub notifications: bool,
     /// Use a monochrome (greyscale) tray icon instead of the colourful one.
     pub tray_grayscale: bool,
+    /// Look for new versions automatically (at start-up and every `update_interval_hours`).
+    pub update_check: bool,
+    pub update_interval_hours: u32,
+    /// Download new versions in the background as soon as they're found (installing always waits
+    /// for the user).
+    pub update_auto_download: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false, notifications: true, tray_grayscale: false }
+        Self { bandwidth_kbps: 0, parallel: 2, paused: false, launch_at_login: false, start_minimized: false, notifications: true, tray_grayscale: false, update_check: true, update_interval_hours: 24, update_auto_download: false }
     }
 }
 

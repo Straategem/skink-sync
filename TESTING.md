@@ -196,3 +196,38 @@ to another without duplicates, and restoring a backup into an empty account.
 Covers (POP3, `mail_e2e_pop3_backup`): byte-exact inbox backup over POP3S, the same file names as
 an IMAP backup, re-runs copy nothing, new mail is picked up, nothing is removed from the server,
 and a plain (unencrypted) POP3 server is refused.
+
+## Automatic updates
+
+Unit tests (`cargo test updates`, plus `an_unreadable_settings_file_is_never_silently_replaced` in
+service.rs) cover version comparison, when checks are due, the organisation policy, manifest fields,
+judging an install's outcome, and settings backup and recovery.
+
+**End to end (Windows).** This takes a real installed copy from one version to the next without
+touching your own Skink Sync.
+
+1. Make a throwaway key: `npx tauri signer generate --ci -p "" -w <scratch>/test-updater.key`.
+2. Write two config overrides, `conf-0.5.0.json` and `conf-0.5.1.json`. Each sets its `version`, a
+   separate `identifier` (`app.skinksync.updatetest`) and `productName` (so a separate install
+   folder and settings folder), `bundle.targets: ["nsis"]`, and `plugins.updater` with the test public
+   key, a local endpoint (`http://127.0.0.1:<port>/latest.json`) and
+   `dangerousInsecureTransportProtocol: true`. Only test builds ever set that last flag.
+3. Build both with `TAURI_SIGNING_PRIVATE_KEY` set:
+   `npx tauri build --config conf-0.5.0.json` (and 0.5.1).
+4. Serve a `latest.json` for 0.5.1, built with `scripts/updater-manifest.mjs`'s `augment()`, plus the
+   0.5.1 installer, from a small local server. Make it able to serve a byte-flipped package and to drop
+   the connection halfway.
+5. Install 0.5.0 (`setup.exe /S`) and start it. It checks at start-up, the version button shows the
+   dot, and the toast appears. Then try:
+   - a **tampered** package: the download ends in the signature error and nothing is installed;
+   - an **interrupted** download: an error with "nothing was installed", then **Download** again
+     works;
+   - **Restart and install**: the app closes, the passive installer runs, and 0.5.1 opens by itself
+     with "Updated to version 0.5.1" in Activity and the toast;
+   - jobs and settings created in 0.5.0 are still there, and `backups/` holds the pre-update copy;
+   - **failed-install detection**: write `updates.json` → `pending: {from: "0.5.0", to: "0.5.1", at:
+     <now>}` while 0.5.0 is installed and restart it. It reports that the update didn't finish.
+6. Uninstall the test copy (`%LOCALAPPDATA%\Skink Sync Update Test\uninstall.exe /S`) and delete
+   `%APPDATA%\app.skinksync.updatetest`.
+
+Results of the first run (2 Jan 2027) are in the commit that added the updater.

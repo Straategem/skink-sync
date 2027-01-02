@@ -48,6 +48,10 @@ on **Windows, macOS and Linux**.
 - **Automatic retry:** files that fail (e.g. locked by another program) or a run that fails (server
   down) are retried after 1, 5, 15 min, then hourly, until a clean run. Online-only cloud files
   never trigger retries. The Activity history is kept across restarts (`activity.json`, 300 lines).
+- **Automatic updates:** checks GitHub Releases at start-up and every 24 h (configurable, or off),
+  shows a dot on the version button, a one-time toast and (window closed) a desktop notification;
+  download in the background with progress; install now / when quitting / later. Packages are
+  minisign-signed and verified before install; no downgrades. See RELEASING.md.
 - **Free and open source (MIT)**, public on GitHub, no account or licence needed. Currently
   **v0.5 BETA**; the project actively asks for beta testers and contributors.
 
@@ -75,7 +79,7 @@ for Mac/Linux.
 | --- | --- |
 | Language | Rust (2021 edition), release profile `opt-level="s"`, LTO, stripped |
 | Desktop shell | Tauri v2 (system WebView: WebView2 / WKWebView / WebKitGTK) with tray-icon |
-| Plugins | tauri-plugin-dialog, -autostart, -single-instance, -notification |
+| Plugins | tauri-plugin-dialog, -autostart, -single-instance, -notification, -updater (signed self-updates) |
 | Sync engine | pure Rust: blake3, walkdir, notify 8, globset, filetime, chrono, serde |
 | HTTP (WebDAV, S3, cloud APIs) | ureq 2 (blocking, rustls) |
 | Remote protocols | ssh2 (SFTP), suppaftp (FTP/FTPS, rustls), imap 2 + native-tls (IMAP e-mail), own POP3 client on native-tls, keyring (system keychain) |
@@ -91,6 +95,9 @@ skink-sync/
   CLAUDE.md                 this file
   README.md                 the public face of the project: pitch, download, beta testers, contributing
   CONTRIBUTING.md           how to set up, conventions, sending a PR
+  CHANGELOG.md              release notes; each version's section becomes the release text + in-app notes
+  RELEASING.md              how releases, signing and automatic updates work; the org policy file
+  scripts/updater-manifest.mjs  completes latest.json (type, minimum version, notes, sizes) in CI
   LICENSE                   MIT
   docs/screenshot.png       README screenshot (taken from the browser demo, generic data)
   assets/                   source artwork (original logo, 1024px icon source) — NOT shipped
@@ -101,6 +108,7 @@ skink-sync/
   src-tauri/
     src/main.rs             Tauri shell: window, tray, commands, startup, close behaviour
     src/service.rs          background service: queue, worker, watchers, scheduler, status
+    src/updates.rs          automatic updates: check, notify, download, verify, install, policy
     src/engine/             pure Rust sync engine, unit-tested, no UI code
       sync.rs               analyse → plan → execute; conflicts; safety checks
       transfer.rs           block-level copy, resume (.skinkpart), verification
@@ -122,7 +130,10 @@ no WebView is kept in memory.
 
 Per-user data (config dir, or `SKINK_SYNC_HOME` if set): `config.json` (settings + jobs),
 `state/<job>.json` (last synced state per job), `versions/<job>/<side>/` (kept versions, hidden from
-the user's own folders), `activity.json` (Activity history). Next to synced files only: transient `*.skinkpart` files
+the user's own folders), `activity.json` (Activity history), `updates.json` + `updates/` (update checks; a downloaded
+package waiting to install) and `backups/config-before-<version>-*.json` (settings copied before
+each update, last 5). An unreadable `config.json` is never replaced with empty settings: it is kept
+as `config.unreadable-<time>.json` and the newest good backup restored. Next to synced files only: transient `*.skinkpart` files
 (and `.skink-versions/` from older builds, migrated away on first start).
 
 ## 4. Design system and branding
@@ -217,7 +228,8 @@ lightness and control over bandwidth.
   The website download page takes support in-page through Stripe (see Website above).
   Donations are optional and unlock nothing in the app.
 - **Privacy:** no telemetry or analytics of any kind; the app only contacts the servers/cloud the
-  user configures. File names and contents never leave the computer. Secrets live
+  user configures, plus one GET of the public GitHub release manifest per update check (can be
+  turned off in Settings → Updates; an org policy can turn it off for everyone). File names and contents never leave the computer. Secrets live
   only in the system keychain. Settings → Privacy & security offers two wipes, both backed by Rust
   commands (`forget_logins`, `erase_all_data`): **Forget all connection logins** (removes every
   keychain secret + connection; remote jobs are disabled, local jobs keep running) and **Erase all
@@ -225,8 +237,18 @@ lightness and control over bandwidth.
   Sync's own data — then the app quits to restart clean; the user's own files are never touched).
 - **Release build:** stripped + LTO (no `panic=abort` on purpose — it would turn a worker panic
   into a full crash of the background app). No obfuscation: the code is public.
-- **Version label:** "v0.5 BETA" (derived from the package version). Releases are GitHub
-  pre-releases built by CI from a `v*` tag; older (1.0.0 private draft) releases were deleted.
+- **Version label:** "v0.5 BETA" (derived from the package version); the pill is also the update
+  indicator and opens the update panel. Releases are built by CI from a `v*` tag matching the version,
+  named "… beta" but **not** marked GitHub pre-release (the updater reads `releases/latest`); notes come
+  from CHANGELOG.md. Older (1.0.0 private draft) releases were deleted.
+- **Updates:** Tauri updater plugin, `requireSignedVersion: true`, endpoint
+  `https://github.com/Straategem/skink-sync/releases/latest/download/latest.json`. The private
+  signing key exists only in the repo secrets `TAURI_SIGNING_PRIVATE_KEY`(+`_PASSWORD`) and the
+  owner's password manager; the public key is `plugins.updater.pubkey` in tauri.conf.json. Release
+  CI fails without the key (so no release ships that users can't receive). Before installing: settings
+  backup, pending marker (outcome reported next start), running sync stopped at a safe point. Only
+  installer-made copies self-update. Org policy file (`policy.json`, see RELEASING.md) can force or
+  disable updates and make security updates mandatory (installed on quit, never mid-work).
 - **SFTP host-key pinning:** a server's host key is recorded (trust on first use; fetching it sends
   no credentials) before Skink Sync ever signs in; a connection with no recorded key is refused,
   and a changed key is refused. Stored in the connection's `host_key` option.
